@@ -1,0 +1,31 @@
+# Local Python / virtual environments
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local config overrides (CI uses config/config.example.yaml)
+config/config.yaml
+
+# Local logs & automatic pre-sync backups (contains local paths / snapshots)
+logs/
+data/backups/
+
+# Generated / binary caches (rebuilt by scripts/sync_local.py & preserved via Release)
+data/market_monitor.db
+data/market_monitor.db-wal
+data/market_monitor.db-shm
+data/*.pkl
+data/price_reconciliation.csv
+data/sheets_diff_summary.json
+
+# Generated static site artifacts (published to GitHub Pages by Actions)
+dashboard/index.html
+dashboard/static_data.json
+dashboard/last_artifact_build.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.tmp

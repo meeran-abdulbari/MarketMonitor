@@ -1,0 +1,115 @@
+# Canonical signal bands, reconciled from the workbook's conditional
+# formatting (2026 sheet; 2025 differs only in row extents and two
+# duplicate rules — see notes). One band table for both years.
+#
+# Semantics, per the workbook's own colour logic:
+#   low readings  -> green  (oversold / buy zone; dark green = extreme)
+#   high readings -> red    (overbought / caution zone; dark red = extreme)
+# A value matching NO band is neutral (no fill in the workbook).
+# Bounds are inclusive, matching Excel cellIs "between" (inclusive).
+# "low"/"high" are null for open-ended bands.
+#
+# Colours are the workbook fills:
+#   dark_green #274E13, green #6AA84F, light_green #93C47D,
+#   bright_green #34A853, pale_red #E1BDB7, red #CC0000,
+#   dark_red #990000, yellow #FBBC04
+bands:
+  fear_greed:
+    - {label: "Extreme fear",    low: null,  high: 15,    color: "#274E13"}
+    - {label: "Fear",            low: 15.1,  high: 25,    color: "#38761D"}
+    - {label: "Fear",            low: 25.1,  high: 40,    color: "#93C47D"}
+    - {label: "Greed",           low: 65,    high: 74,    color: "#CC0000"}
+    - {label: "Extreme greed",   low: 75,    high: null,  color: "#990000"}
+  naaim:
+    - {label: "Extreme low",     low: null,  high: 24.99, color: "#274E13"}
+    - {label: "Low",             low: 25,    high: 40,    color: "#93C47D"}
+    - {label: "High",            low: 70,    high: 79.99, color: "#E1BDB7"}
+    - {label: "Extreme high",    low: 80,    high: null,  color: "#CC0000"}
+  t2108:
+    - {label: "Extreme low",     low: null,  high: 10,    color: "#274E13"}
+    - {label: "Low",             low: 10.01, high: 20,    color: "#6AA84F"}
+    - {label: "High",            low: 70,    high: 80,    color: "#CC0000"}
+    - {label: "Extreme high",    low: 80.1,  high: null,  color: "#990000"}
+  naa200r:
+    - {label: "Extreme low",     low: null,  high: 15.8999, color: "#274E13"}
+    - {label: "Low",             low: 15.9,  high: 20.1,  color: "#6AA84F"}
+    - {label: "High",            low: 45,    high: 48.99, color: "#CC0000"}
+    - {label: "Extreme high",    low: 49,    high: null,  color: "#990000"}
+  nasdaq_bullish_pct:
+    - {label: "Extreme low",     low: null,  high: 14,    color: "#274E13"}
+    - {label: "Low",             low: 15,    high: 23,    color: "#38761D"}
+    - {label: "Low",             low: 24,    high: 30,    color: "#93C47D"}
+  spxa50r:
+    - {label: "Extreme low",     low: null,  high: 7,     color: "#274E13"}
+    - {label: "Low",             low: 7.001, high: 15,    color: "#34A853"}
+    - {label: "Extreme high",    low: 85.01, high: null,  color: "#CC0000"}
+  mmfi:
+    - {label: "Extreme low",     low: null,  high: 15.0999, color: "#274E13"}
+    - {label: "Low",             low: 15.1,  high: 24.9,  color: "#6AA84F"}
+    - {label: "High",            low: 70,    high: 80,    color: "#CC0000"}
+    - {label: "Extreme high",    low: 80.1,  high: null,  color: "#990000"}
+  # Bullish-% family: $NDTH, $NCTH, S5TH, R2TH, Composite Bullish % (X).
+  # Workbook writes the green band as "between 40 and 20.001" (reversed
+  # bounds); normalised here to 20.001–40.
+  bullish_pct_family:
+    - {label: "Extreme low",     low: null,  high: 20,    color: "#274E13"}
+    - {label: "Low",             low: 20.001, high: 40,   color: "#6AA84F"}
+    - {label: "High",            low: 68,    high: 79.999, color: "#CC0000"}
+    - {label: "Extreme high",    low: 80,    high: null,  color: "#990000"}
+  # Breadth family: $NDFD/$NDTW/$NDFI, $NCFD, $NCTW/$NCFI,
+  # $S5FD/$S5TW/$S5FI, $R2FD/$R2TW/$R2FI.
+  breadth_family:
+    - {label: "Extreme low",     low: null,  high: 10.09, color: "#274E13"}
+    - {label: "Low",             low: 10.1,  high: 20,    color: "#34A843"}
+    - {label: "High",            low: 70,    high: 84.99, color: "#E1BDB7"}
+    - {label: "Extreme high",    low: 85,    high: null,  color: "#CC0000"}
+  sp_bull_pct:
+    - {label: "Extreme low",     low: null,  high: 15,    color: "#34A843"}
+    - {label: "High",            low: 70,    high: null,  color: "#CC0000"}
+  ushl:
+    - {label: "Extreme low",     low: null,  high: -2250, color: "#274E13"}
+    - {label: "Low",             low: -2249, high: -1000, color: "#6AA84F"}
+    - {label: "High",            low: 720,   high: null,  color: "#CC0000"}
+  bull_bear_ratio:
+    - {label: "Low (contrary buy)", low: null, high: 1,   color: "#34A853"}
+    - {label: "High (caution)",  low: 3,     high: null,  color: "#FBBC04"}
+  # Daily % change of QQQ/SPY/IWM/VIX (fractions, e.g. 0.0175 = +1.75%).
+  pct_change:
+    - {label: "Large down day",  low: null,  high: -0.0201, color: "#6AA84F"}
+    - {label: "Down day",        low: -0.02, high: -0.012,  color: "#B7E1CD"}
+    - {label: "Up day",          low: 0.0175, high: 0.0249, color: "#EA9999"}
+    - {label: "Large up day",    low: 0.02491, high: null, color: "#E06666"}
+  # Moving average vs current price (per ticker).
+  ma_vs_price:
+    - {label: "Price above MA",  rule: "ma <= price", color: "#34A853"}
+    - {label: "Price below MA",  rule: "ma > price",  color: "#FBBC04"}
+
+# Which band set each indicator uses.
+indicator_bands:
+  fear_greed: fear_greed
+  naaim: naaim
+  t2108: t2108
+  naa200r: naa200r
+  nasdaq_bullish_pct: nasdaq_bullish_pct
+  spxa50r: spxa50r
+  mmfi: mmfi
+  ndth: bullish_pct_family
+  ncth: bullish_pct_family
+  s5th: bullish_pct_family
+  r2th: bullish_pct_family
+  composite_bullish_pct: bullish_pct_family
+  ndfd: breadth_family
+  ndtw: breadth_family
+  ndfi: breadth_family
+  ncfd: breadth_family
+  nctw: breadth_family
+  ncfi: breadth_family
+  s5fd: breadth_family
+  s5tw: breadth_family
+  s5fi: breadth_family
+  r2fd: breadth_family
+  r2tw: breadth_family
+  r2fi: breadth_family
+  sp_bull_pct: sp_bull_pct
+  ushl: ushl
+  bull_bear_ratio: bull_bear_ratio

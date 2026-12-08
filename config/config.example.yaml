@@ -1,0 +1,52 @@
+# Market Monitor — example configuration. Copy to config.yaml and edit.
+# No secrets belong in this file. The Google Sheet is public link-shared;
+# if it ever becomes private, use a service-account JSON path instead.
+project:
+  name: "Shiny's Market Monitor"
+  timezone: "America/New_York"
+
+paths:
+  # Source workbook (never overwritten by the importer — read-only).
+  # Relative to the project root; a bundled copy ships in data/source/ so
+  # the Windows zip refreshes out of the box. Point it at your own file
+  # when you have a newer export.
+  workbook: "data/source/Shiny_s_Market_Monitor.xlsx"
+  database: "data/market_monitor.db"
+  # CSV exports / manual drops go here; importer upserts by (date, indicator).
+  csv_dir: "data/csv"
+
+google_sheet:
+  # View-only, link-shared. gid 1194112795 = 2025 tab; 333204666 = 2026 tab.
+  spreadsheet_id: "1SV1OvcAWoEieKdS5RaNYR8vr9UPTKbqwZadjkC08FlA"
+  gids:
+    "2025": 1194112795
+    "2026": 333204666
+  # Set only if the sheet stops being link-shared.
+  service_account_json: ""
+
+prices:
+  # yfinance tickers for the four auto-fetched closes (+ TQQQ, 2025-only log).
+  tickers:
+    QQQ: "QQQ"
+    SPY: "SPY"
+    IWM: "IWM"
+    VIX: "^VIX"
+    TQQQ: "TQQQ"
+  # First date to backfill. Workbook prices start 2024-12-16.
+  backfill_start: "2024-12-01"
+
+refresh:
+  # Daily manual readings have no API; the dashboard flags staleness instead.
+  # Prices refresh on demand / on app start when the last close is stale.
+  price_refresh_on_start: true
+  stale_after_days: 3
+
+# Moving-average / EMA settings, copied from the workbook (do not change
+# without noting it — tests assert the cached workbook values).
+moving_averages:
+  sma_periods: [50, 20, 10]
+  ema_periods: [50, 20, 8]
+  # Workbook EMA seed was broken (seeded from 0 — see STAGE1_FINDINGS.md §5).
+  # Rebuild seeds each EMA with the SMA of the oldest `seed_window` closes.
+  ema_seed: "sma"          # "sma" (fixed) — never "zero"
+  ema_seed_window: 50
