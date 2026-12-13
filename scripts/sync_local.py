@@ -686,6 +686,14 @@ def main(argv: list[str] | None = None) -> int:
                 if pv.returncode != 0:
                     raise RuntimeError("update_vix_history.py failed — aborting rebuild")
 
+                pm = _run_subprocess(
+                    [py, str(ROOT / "scripts" / "update_macro.py"), "--db", str(db_path)],
+                    logger, "update_macro",
+                )
+                report["steps"]["update_macro"] = pm.returncode
+                if pm.returncode != 0:
+                    raise RuntimeError("update_macro.py failed — aborting rebuild")
+
         # 5. Full test suite MUST pass before triggering rebuild
         if not args.skip_tests:
             pt = _run_subprocess([py, "-m", "pytest", "tests/", "-q"], logger, "pytest")

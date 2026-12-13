@@ -1,0 +1,246 @@
+"""Unit and integration tests for the 6-pillar Macro & Regime engine."""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from market_monitor import dashboard_data as dd  # noqa: E402
+from market_monitor import macro, store  # noqa: E402
+
+
+def _bidx(n: int, start: str = "2025-01-02") -> pd.DatetimeIndex:
+    return pd.bdate_range(start=start, periods=n)
+
+
+# ---------------------------------------------------------- 1. Ratio & Leadership
+def test_ratio_metrics_exact_math_and_missing():
+    # Empty & zero denominator return clean Nones
+    empty = macro.ratio_metrics(pd.Series(dtype=float), pd.Series(dtype=float))
+    assert empty["value"] is None and empty["above_50d_ma"] is None
+
+    idx = _bidx(105)
+    zero_den = pd.Series(0.0, index=idx)
+    num = pd.Series(100.0, index=idx)
+    zres = macro.ratio_metrics(num, zero_den)
+    assert zres["value"] is None and zres["history"] == []
+
+    # Linear ramp ratio: num = 100 + i, den = 100 => ratio = 1.00 .. 2.04
+    num_s = pd.Series([100.0 + i for i in range(105)], index=idx)
+    den_s = pd.Series([100.0] * 105, index=idx)
+    res = macro.ratio_metrics(num_s, den_s)
+    assert res["date"] == str(idx[-1].date())
+    assert res["value"] == pytest.approx(2.04, abs=1e-4)
+    # 20d RoC: 2.04 / 1.84 - 1
+    assert res["pct_20d"] == pytest.approx((2.04 / 1.84 - 1.0) * 100.0, abs=0.02)
+    # 50d MA of last 50 values (1.55 .. 2.04) = 1.795
+    assert res["pct_vs_50d_ma"] == pytest.approx((2.04 / 1.795 - 1.0) * 100.0, abs=0.02)
+    assert res["pct_below_99d_high"] == pytest.approx(0.0, abs=1e-4)
+    assert res["above_50d_ma"] is True
+    assert len(res["history"]) == 105
+
+
+def test_leadership_summary_has_all_five_pairs():
+    idx = _bidx(60)
+    cols = ["xly", "xlp", "smh", "spy_m", "xlk", "xlu", "sphb", "splv", "iwm_m"]
+    data = {c: np.linspace(100.0, 110.0 + i * 2.0, 60) for i, c in enumerate(cols)}
+    mdf = pd.DataFrame(data, index=idx)
+    out = macro.leadership_summary(mdf)
+    assert len(out["ratios"]) == 5
+    labels = [r["label"] for r in out["ratios"]]
+    assert labels == ["XLY / XLP", "SMH / SPY", "XLK / XLU", "SPHB / SPLV", "IWM / SPY"]
+    for r in out["ratios"]:
+        assert r["value"] is not None
+        assert r["pct_20d"] is not None
+        assert r["pct_vs_50d_ma"] is not None
+        assert r["above_50d_ma"] in (True, False)
+
+
+# ---------------------------------------------------------- 2. Credit Stress
+def test_credit_tier_boundaries_and_summary():
+    assert macro.credit_tier(None) == "No reading"
+    assert "Benign" in macro.credit_tier(349.9)
+    assert "Normal" in macro.credit_tier(350.0)
+    assert "Normal" in macro.credit_tier(449.9)
+    assert "Elevated" in macro.credit_tier(450.0)
+    assert "Stress" in macro.credit_tier(600.0)
+
+    idx = _bidx(30)
+    mdf = pd.DataFrame({
+        "hyg": np.linspace(78.0, 80.0, 30),
+        "ief": np.linspace(95.0, 94.0, 30),
+        "lqd": np.linspace(108.0, 109.0, 30),
+        # FRED HY OAS in percentage points: 3.10 -> 3.60 (+50 bps)
+        "hy_oas": np.linspace(3.10, 3.60, 30),
+    }, index=idx)
+    cs = macro.credit_stress_summary(mdf)
+    assert cs["hy_oas"]["bps"] == 360.0
+    assert "Normal" in cs["hy_oas"]["tier"]
+    assert cs["hy_oas"]["pct_rank_5y"] == 100.0
+    assert cs["hy_oas"]["change_20d_bps"] is not None
+    assert cs["hyg_ief"]["value"] is not None
+    assert cs["lqd_ief"]["value"] is not None
+
+
+# ------------------------------------------------- 3. Vol, Chop & Correlation
+def test_vol_chop_and_correlation_regimes():
+    assert macro.chop_tier(None) == "No reading"
+    assert "Quiet" in macro.chop_tier(2)
+    assert "Normal" in macro.chop_tier(4)
+    assert "Choppy" in macro.chop_tier(7)
+    assert "High-Stress" in macro.chop_tier(8)
+
+    assert macro.corr_regime(None) == "No reading"
+    assert "Growth" in macro.corr_regime(-0.25)
+    assert "Transitional" in macro.corr_regime(0.0)
+    assert "Inflation" in macro.corr_regime(0.30)
+
+    idx = _bidx(80)
+    # Construct SPY alternating +1.5% / -1.5% on last 20 days -> chop_20d == 20
+    spy_vals = [100.0]
+    for i in range(1, 80):
+        r = 0.015 if i % 2 == 0 else -0.015
+        spy_vals.append(spy_vals[-1] * (1.0 + r))
+    # TLT moves in exact same direction as SPY => corr ~ +1.0 (Inflation/Rate-Shock)
+    tlt_vals = [v * 0.9 for v in spy_vals]
+    mdf = pd.DataFrame({
+        "spy_m": spy_vals,
+        "tlt": tlt_vals,
+        "vvix": [95.0] * 80,
+        "skew": [140.0] * 80,
+    }, index=idx)
+    vix_s = pd.Series([28.0] * 80, index=idx)
+
+    vc = macro.vol_chop_correlation_summary(mdf, vix_s)
+    assert vc["one_pct_days_20d"] == 20
+    assert "High-Stress" in vc["chop_tier"]
+    assert vc["hv20"] is not None and vc["hv20"] > 15.0
+    assert vc["vrp"] == pytest.approx(28.0 - vc["hv20"], abs=0.05)
+    assert vc["spy_tlt_corr"]["value"] == pytest.approx(1.0, abs=1e-3)
+    assert "Inflation" in vc["spy_tlt_corr"]["regime"]
+    assert vc["vvix"]["value"] == 95.0
+    assert vc["skew"]["value"] == 140.0
+
+
+# ---------------------------------------------- 4. Liquidity, Dollar & Rates
+def test_liquidity_rates_units_and_flags():
+    idx = _bidx(55)
+    # TNX rises +50 bps over last 20 trading days => Rapid Spike
+    tnx = pd.Series(np.concatenate([np.full(35, 4.00), np.linspace(4.00, 4.50, 20)]), index=idx)
+    # Weekly Wednesdays for WALCL & WTREGEN (millions), daily RRP (billions)
+    wed = pd.date_range("2025-01-01", periods=20, freq="W-WED")
+    mdf = pd.DataFrame(index=idx.union(wed))
+    mdf.loc[idx, "dxy"] = np.linspace(100.0, 104.0, 55)
+    mdf.loc[idx, "move"] = np.linspace(95.0, 125.0, 55)
+    # WALCL = 6,800,000M ($6800B), TGA = 800,000M ($800B), RRP = 200B => Net = $5800.0B
+    mdf.loc[wed, "fed_walcl"] = 6_800_000.0
+    mdf.loc[wed, "fed_tga"] = 800_000.0
+    mdf.loc[wed, "fed_rrp"] = 200.0
+
+    lr = macro.liquidity_rates_summary(mdf, tnx)
+    assert lr["tnx_velocity"]["vel_20d_bps"] == pytest.approx(50.0, abs=0.5)
+    assert "Rapid Spike" in lr["tnx_velocity"]["flag"]
+    assert lr["move"]["value"] == pytest.approx(125.0, abs=0.01)
+    assert "Stress" in lr["move"]["tier"]
+    assert lr["fed_liquidity"]["net_bn"] == pytest.approx(5800.0, abs=0.1)
+    assert lr["fed_liquidity"]["walcl_bn"] == pytest.approx(6800.0, abs=0.1)
+    assert lr["fed_liquidity"]["tga_bn"] == pytest.approx(800.0, abs=0.1)
+    assert lr["fed_liquidity"]["rrp_bn"] == pytest.approx(200.0, abs=0.1)
+    assert lr["fed_liquidity"]["change_4w_bn"] == pytest.approx(0.0, abs=0.1)
+
+
+# ------------------------------------ 5. Breadth Thrusts & Distribution Days
+def test_zweig_breadth_thrust_arm_and_fire():
+    idx = _bidx(25)
+    # 12 weak days (ratio = 0.25 -> EMA10 < 0.40, armed), then 6 very strong days (ratio = 0.95 -> EMA10 > 0.615 within 10 sessions)
+    ratios = [0.25] * 12 + [0.95] * 6 + [0.55] * 7
+    adv = pd.Series([r * 1000.0 for r in ratios], index=idx)
+    dec = pd.Series([(1.0 - r) * 1000.0 for r in ratios], index=idx)
+    zbt = macro.zweig_breadth_thrust(adv, dec)
+    assert len(zbt["fires"]) == 1
+    assert zbt["fires"][0]["sessions"] <= 10
+    assert zbt["fires"][0]["ema10_pct"] > 61.5
+
+
+def test_ninety_pct_volume_days():
+    idx = _bidx(25)
+    vals = [50.0] * 25
+    vals[-1] = 8.5   # 90% Up Day (DVOL% <= 10%)
+    vals[-3] = 92.4  # 90% Down Day (DVOL% >= 90%)
+    vals[-5] = 91.0  # 90% Down Day
+    res = macro.ninety_pct_volume_days(pd.Series(vals, index=idx))
+    assert res["up_90_last_20d"] == 1
+    assert res["down_90_last_20d"] == 2
+    assert len(res["events"]) == 3
+
+
+def test_distribution_days_counting_and_rally_expiration():
+    idx = _bidx(30)
+    closes = [100.0] * 30
+    vols = [1_000_000.0] * 30
+    # Day 10: drop -1% on higher vol -> qualifies
+    closes[10] = 99.0
+    vols[10] = 1_500_000.0
+    # Day 15: drop -0.5% on LOWER vol -> does NOT qualify
+    closes[15] = 99.5
+    vols[15] = 800_000.0
+    # Day 20: drop -0.3% on higher vol -> qualifies
+    closes[20] = 99.7
+    vols[20] = 1_600_000.0
+    res = macro.distribution_days(pd.Series(closes, index=idx), pd.Series(vols, index=idx))
+    assert res["active_count"] == 2
+    assert res["status"] == "Low (0–2)"
+
+    # Now rally +6% on day 25 -> expires both prior distribution days!
+    closes_rally = list(closes)
+    closes_rally[25] = 106.0
+    res2 = macro.distribution_days(pd.Series(closes_rally, index=idx), pd.Series(vols, index=idx))
+    assert res2["active_count"] == 0
+
+
+# -------------------------------------------- 6. Structural Trend & Drawdown
+def test_structural_trend_summary():
+    idx = _bidx(260)
+    vals = np.linspace(100.0, 200.0, 260)
+    vals[-2] = 200.0
+    vals[-1] = 180.0  # 10% below 52w high of 200
+    mdf = pd.DataFrame({"qqq_m": vals, "spy_m": vals, "iwm_m": vals}, index=idx)
+    out = macro.structural_trend_summary(mdf)
+    assert [r["ticker"] for r in out] == ["QQQ", "SPY", "IWM"]
+    q = out[0]
+    assert q["high_52w"] == pytest.approx(200.0, abs=0.01)
+    assert q["dd_52w_pct"] == pytest.approx(-10.0, abs=0.05)
+    assert q["days_since_52w_high"] == 1
+    assert q["sma200"] is not None
+
+
+# ------------------------------------------------- 7. Live DB Integration
+def test_live_db_build_macro_payload_strict_json():
+    db_path = ROOT / "data" / "market_monitor.db"
+    if not db_path.exists():
+        pytest.skip("local DB not present")
+    conn = store.connect(db_path)
+    try:
+        obs = dd.observations(conn)
+        closes = dd.yf_closes(conn)
+        payload = macro.build_macro_payload(conn, obs, closes)
+    finally:
+        conn.close()
+
+    # Must serialize strictly with zero NaN/Infinity
+    raw = json.dumps(payload, allow_nan=False)
+    assert "NaN" not in raw and "Infinity" not in raw
+    assert payload["as_of"] is not None
+    assert len(payload["leadership"]["ratios"]) == 5
+    assert payload["credit"]["hy_oas"]["bps"] is not None
+    assert payload["liquidity_rates"]["fed_liquidity"]["net_bn"] is not None
+    assert len(payload["structural"]) == 3

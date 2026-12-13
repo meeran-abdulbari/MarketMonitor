@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from market_monitor import dashboard_data as dd  # noqa: E402
 from market_monitor.calcs import BCC_INTERPRETATIONS, sma_workbook  # noqa: E402
 from market_monitor.indicators import INDICATORS  # noqa: E402
+from market_monitor.macro import build_macro_payload  # noqa: E402
 
 OUT = ROOT / "dashboard" / "static_data.json"
 
@@ -188,7 +189,8 @@ def main() -> Path:
         "indicators": {c: {"label": m["label"], "group": m["group"],
                            "freq": m["freq"], "source": m.get("source"),
                            "unit": m.get("unit")}
-                       for c, m in INDICATORS.items()},
+                       for c, m in INDICATORS.items()
+                       if c not in ("events", "thinking") and not str(c).startswith("tqqq_")},
         "prices": {},
         "sentiment": [],
         "band_status": [],
@@ -204,11 +206,9 @@ def main() -> Path:
         "top": {},
         "hindenburg": {},
         "yield_curve": {},
+        "macro": {},
         "extremes": [],
         "history": {},
-        "events": [],
-        "thinking": [],
-        "tqqq": [],
         "coverage": [],
     }
 
@@ -705,25 +705,19 @@ def main() -> Path:
             "current": cur_v, "position_pct": pos,
         })
 
-    # --- full history (for Historical Analysis + Data Explorer) ---
-    data["history"] = _series(obs, list(obs.columns))
+    # --- Macro & Regime pack (credit, leadership, vol/chop/corr, liquidity,
+    # thrusts, distribution days, structural trend) ---
+    data["macro"] = build_macro_payload(conn, obs, closes)
 
-    # --- notes ---
-    for _, row in dd.notes(conn, "events").iterrows():
-        data["events"].append({"date": str(row["date"].date()), "text": row["text"]})
-    for _, row in dd.notes(conn, "thinking").iterrows():
-        data["thinking"].append({"date": str(row["date"].date()), "text": row["text"]})
-    for _, row in dd.tqqq_log(conn).iterrows():
-        data["tqqq"].append({
-            "date": str(row["date"].date()),
-            "close": (None if pd.isna(row["close"]) else round(float(row["close"]), 2)),
-            "action": (None if pd.isna(row["action"]) else row["action"]),
-            "holding": (None if pd.isna(row["holding"]) else row["holding"]),
-            "comment": row["comment"],
-        })
+    # --- full history (for Historical Analysis + Data Explorer) ---
+    # Exclude TQQQ position-log columns from public export.
+    hist_cols = [c for c in obs.columns if not str(c).startswith("tqqq_")]
+    data["history"] = _series(obs, hist_cols)
 
     # --- coverage ---
     for _, row in dd.data_coverage(obs).iterrows():
+        if str(row["indicator"]).startswith("tqqq_"):
+            continue
         data["coverage"].append({
             "code": row["indicator"], "label": row["label"],
             "first": (None if pd.isna(row["first"]) else str(pd.Timestamp(row["first"]).date())),

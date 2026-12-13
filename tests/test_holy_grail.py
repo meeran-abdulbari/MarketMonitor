@@ -25,10 +25,15 @@ def test_build_html_strict_json_and_all_sections(tmp_path):
     build_html.build_html(json_path=static_path, out_path=out_html)
     text = out_html.read_text(encoding="utf-8")
 
-    # All 7 sections present
-    for sec_id in ("overview", "breadth", "moving-averages", "extremes",
-                   "historical", "explorer", "events-notes"):
+    # All 7 sections present (Macro & Regime replaces Events & Notes)
+    for sec_id in ("overview", "macro-regime", "breadth", "moving-averages",
+                   "extremes", "historical", "explorer"):
         assert f'id="{sec_id}"' in text
+    assert 'id="events-notes"' not in text
+
+    # Zero local user path leakage
+    assert "C:\\Users\\" not in text
+    assert "/Users/" not in text
 
     # Embedded JSON block must parse strictly with zero NaN/Infinity tokens
     m = re.search(
@@ -49,6 +54,20 @@ def test_build_html_strict_json_and_all_sections(tmp_path):
     assert embedded["meta"]["prices_as_of"] == source["meta"]["prices_as_of"]
     assert len(embedded["band_status"]) == 30
     assert embedded["prices"]["QQQ"] == source["prices"]["QQQ"]
+
+    # Journal, Macro Events & TQQQ log removed from published data
+    for removed in ("events", "thinking", "tqqq"):
+        assert removed not in embedded
+        assert removed not in source
+    sample_day = next(iter(embedded["history"].values()))
+    assert not any(k.startswith("tqqq_") for k in sample_day)
+    assert not any(r["code"].startswith("tqqq_") for r in embedded["coverage"])
+    assert not any(k.startswith("tqqq_") for k in embedded["indicators"])
+
+    # Macro & Regime payload present with all 5 Leadership Ratios
+    assert "macro" in embedded
+    leaders = [r["label"] for r in embedded["macro"]["leadership"]["ratios"]]
+    assert leaders == ["XLY / XLP", "SMH / SPY", "XLK / XLU", "SPHB / SPLV", "IWM / SPY"]
 
 
 def test_build_html_rejects_non_strict_json(tmp_path):

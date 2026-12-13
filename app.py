@@ -1,4 +1,4 @@
-"""Shiny's Market Monitor — Holy Grail Streamlit Command Center.
+"""Shiny's Market Monitor — Holy Grail Macro & Breadth Command Center.
 
 Faithful to the workbook and docs/STATIC_BUILD_SPEC.md:
 - Daily breadth/sentiment log with the workbook's conditional-formatting bands.
@@ -6,6 +6,9 @@ Faithful to the workbook and docs/STATIC_BUILD_SPEC.md:
 - Full suite of user-specified gauges: VIX Capitulation, $NAHL, $BPNYA,
   McClellan DVOL%/OSC/SUMM, Bear Catcher (BCC), Top Gauge + Equal-Weight
   Participation, Hindenburg Omen, Yield Curve 3M-10Y, and ESBD.
+- Full 6-pillar Macro & Regime suite: Credit Spreads (HY OAS, HYG/IEF, LQD/IEF),
+  Cross-Asset Leadership, Volatility/Chop/Correlation, Fed Liquidity/Dollar/Rates,
+  Breadth Thrusts & Distribution Days, and Structural 200d SMA / 52w Drawdown.
 - No invented composite score or overall market bullish/bearish verdict.
 - Missing readings always display explicitly as "No reading" / "—", never zero.
 
@@ -19,7 +22,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -31,9 +33,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from market_monitor import dashboard_data as dd  # noqa: E402
 from market_monitor.calcs import BCC_INTERPRETATIONS, sma_workbook, wma  # noqa: E402
 from market_monitor.indicators import INDICATORS  # noqa: E402
+from market_monitor.macro import build_macro_payload  # noqa: E402
 
 st.set_page_config(
-    page_title="Shiny's Market Monitor",
+    page_title="Shiny's Market Monitor — Macro Dashboard",
     layout="wide",
     page_icon="📈",
     initial_sidebar_state="expanded",
@@ -41,12 +44,12 @@ st.set_page_config(
 
 PAGES = [
     "Market Overview",
+    "Macro & Regime",
     "Market Breadth",
     "Moving Averages",
     "Extreme Values",
     "Historical Analysis",
     "Data Explorer",
-    "Events & Notes",
 ]
 DARK = "plotly_dark"
 PALETTE = ["#5B8DEF", "#34A853", "#E8B33D", "#E05252", "#B07FE8", "#4ECDC4", "#F08C4A"]
@@ -76,10 +79,10 @@ CUSTOM_CSS = """
   }
   .hg-row {
     display: flex; justify-content: space-between; align-items: center;
-    padding: 3px 0; font-size: 13px;
+    padding: 3px 0; font-size: 13px; gap: 8px;
   }
   .hg-row .k { color: #9AA4B2; }
-  .hg-row .v { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-weight: 600; }
+  .hg-row .v { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-weight: 600; text-align: right; }
   .hg-hero {
     background: #141821; border: 1px solid #242A36; border-radius: 10px;
     padding: 12px 16px; display: flex; align-items: center; gap: 18px;
@@ -88,10 +91,6 @@ CUSTOM_CSS = """
   .hg-hero-val {
     font-family: ui-monospace, "SF Mono", Consolas, monospace;
     font-size: 38px; font-weight: 800; line-height: 1.05;
-  }
-  .hg-card {
-    background: #141821; border: 1px solid #242A36; border-radius: 9px;
-    padding: 10px 12px; margin-bottom: 6px;
   }
 </style>
 """
@@ -106,14 +105,12 @@ def load_all():
     pcloses = dd.participation_closes(conn)
     bands = dd.band_status(obs)
     extr = dd.extremes(conn)
-    events = dd.notes(conn, "events")
-    thinking = dd.notes(conn, "thinking")
-    tqqq = dd.tqqq_log(conn)
     wb_ma = dd.workbook_ma_snapshot(conn)
     coverage = dd.data_coverage(obs)
     vf = dd.vix_frame(conn)
+    macro = build_macro_payload(conn, obs, closes)
     conn.close()
-    return obs, closes, pcloses, bands, extr, events, thinking, tqqq, wb_ma, coverage, vf
+    return obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro
 
 
 @st.cache_data(ttl=300)
@@ -204,31 +201,36 @@ def fmt(v, nd=2):
     return "—" if v is None or pd.isna(v) else f"{v:,.{nd}f}"
 
 
+def fmt_sign(v, nd=2, suffix=""):
+    return "—" if v is None or pd.isna(v) else f"{v:+,.{nd}f}{suffix}"
+
+
 # ---------------------------------------------------------------- pages
-def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
+def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro):
     last = dd.latest_date(obs)
     stale = dd.staleness(obs)
     price_date = closes.dropna(how="all").index.max()
     diverged = last.date() != price_date.date()
 
-    # Dual-date header (never merge breadth as-of and prices as-of)
     div_badge = pill_html("Dates diverged", "#E8B33D") if diverged else pill_html("Dates aligned", "#34A853")
     age_col = "#E8B33D" if stale["calendar_days_old"] >= 4 else "#34A853"
     age_lbl = f"{stale['calendar_days_old']}d old"
     price_lbl = f"Prices: {price_date.strftime('%Y-%m-%d')}"
+    macro_lbl = f"Macro: {macro.get('as_of') or 'No data'}"
     st.markdown(
         f"### As of **{last.strftime('%A, %B %d, %Y')}** &nbsp; "
         f"{pill_html(age_lbl, age_col)} &nbsp; "
-        f"{pill_html(price_lbl, '#5B8DEF')} &nbsp; {div_badge}",
+        f"{pill_html(price_lbl, '#5B8DEF')} &nbsp; "
+        f"{pill_html(macro_lbl, '#B07FE8')} &nbsp; {div_badge}",
         unsafe_allow_html=True,
     )
     st.caption(
         "Breadth and sentiment readings are manually transcribed (Barchart / StockCharts / CNN / "
-        "NAAIM / AAII). Prices come from Yahoo Finance. Signals are the workbook's conditional-formatting "
-        "bands and your explicit gauges only — no composite market-regime score is invented."
+        "NAAIM / AAII). Prices & cross-asset macro series come from Yahoo Finance and FRED. "
+        "Signals are transparent, independent gauges only — no composite market-regime score is invented."
     )
 
-    # Precompute gauges once for both Cockpit & Detail sections
+    # Precompute gauges
     vl = dd.vix_latest(vf)
     nl = dd.nahl_latest(obs)
     bl = dd.bpnya_latest(obs)
@@ -246,7 +248,21 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
     yc = dd.yield_curve_latest(irx, tnx)
     esbd = dd.esbd_latest(obs)
 
-    # --- Active Highlights Strip (pure facts, zero invented verdict)
+    # Macro shortcuts
+    m_cred = macro.get("credit", {})
+    m_oas = m_cred.get("hy_oas", {})
+    m_hyg = m_cred.get("hyg_ief", {})
+    m_vol = macro.get("vol_regime", {})
+    m_liq = macro.get("liquidity_rates", {})
+    m_thr = macro.get("thrusts", {})
+    m_zbt = m_thr.get("zbt", {})
+    m_v90 = m_thr.get("volume_90pct", {})
+    m_dist = m_thr.get("distribution", {})
+    m_spy_d = m_dist.get("SPY", {})
+    m_qqq_d = m_dist.get("QQQ", {})
+    m_struct = {r["ticker"]: r for r in macro.get("structural", [])}
+
+    # --- Active Highlights Strip (pure facts, zero composite score)
     alerts = []
     if not tg["building_history"] and tg["firing"]:
         alerts.append(pill_html("TOP GAUGE FIRING", "#E05252"))
@@ -260,10 +276,26 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
         alerts.append(pill_html(f"ESBD: {esbd['fixed']}", "#E8B33D"))
     if nl["fresh_cross"]:
         alerts.append(pill_html("$NAHL CROSSED ABOVE 9d WMA", "#34A853"))
+    # Macro alerts
+    if m_zbt.get("triggered"):
+        alerts.append(pill_html("ZWEIG BREADTH THRUST TRIGGERED", "#34A853"))
+    elif m_zbt.get("armed"):
+        alerts.append(pill_html("ZBT ARMED (< 40% in 10d)", "#E8B33D"))
+    if (m_spy_d.get("active_count") or 0) >= 5:
+        alerts.append(pill_html(f"SPY HEAVY DISTRIBUTION ({m_spy_d['active_count']}d)", "#E05252"))
+    if (m_qqq_d.get("active_count") or 0) >= 5:
+        alerts.append(pill_html(f"QQQ HEAVY DISTRIBUTION ({m_qqq_d['active_count']}d)", "#E05252"))
+    if m_oas.get("bps") is not None and m_oas["bps"] >= 450:
+        alerts.append(pill_html(f"HY OAS {m_oas['bps']:.0f} bps ({m_oas['tier']})", "#E05252" if m_oas["bps"] >= 600 else "#E8B33D"))
+    if (m_vol.get("one_pct_days_20d") or 0) >= 5:
+        alerts.append(pill_html(f"CHOPPY VOL: {m_vol['one_pct_days_20d']} × 1% DAYS (20d)", "#E8B33D"))
+    tnx_v = (m_liq.get("tnx_velocity") or {}).get("vel_20d_bps")
+    if tnx_v is not None and abs(tnx_v) >= 40:
+        alerts.append(pill_html(f"10Y YIELD VELOCITY {tnx_v:+.0f} bps (20d)", "#E8B33D"))
+
     for _, r in bands.iterrows():
         if "extreme" in str(r["band"]).lower():
             alerts.append(pill_html(f"{r['label']}: {r['band']} ({fmt(r['value'])})", r["color"]))
-    # Extremes within 10% (excluding discontinued)
     disc_codes = set(stale["discontinued"].keys())
     for _, er in extr.iterrows():
         code = er["indicator"]
@@ -281,7 +313,7 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
 
     st.markdown(
         "<div class='hg-strip'><strong style='color:#9AA4B2;text-transform:uppercase;font-size:11px;letter-spacing:.05em'>Active Highlights</strong>"
-        + (" ".join(alerts) if alerts else f"<span style='color:#9AA4B2'>No extreme bands or active trigger signals on {last.strftime('%Y-%m-%d')}.</span>")
+        + (" ".join(alerts) if alerts else f"<span style='color:#9AA4B2'>No extreme bands or active regime alerts on {last.strftime('%Y-%m-%d')}.</span>")
         + "</div>",
         unsafe_allow_html=True,
     )
@@ -296,7 +328,7 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
         ch = float(s.iloc[-1] / s.iloc[-2] - 1)
         c.metric(f"{name} ({s.index[-1].strftime('%m/%d')})", fmt(v), f"{ch * 100:+.2f}%")
 
-    # --- 4-Column Command Cockpit (above the fold)
+    # --- 4-Column Macro + Breadth Command Cockpit
     ma_counts = {}
     for tk in ("QQQ", "SPY", "IWM"):
         st_df = dd.ma_status(load_ma(tk))
@@ -309,40 +341,47 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
     hb_col = {"CONFIRMED": "#E05252", "UNCONFIRMED": "#E8B33D", "INACTIVE": "#34A853"}.get(hb["status"], "#9AA0A6")
     yc_col = {"INVERTED NOW": "#E05252", "INVERTED WITHIN 24 MONTHS": "#E8B33D", "NO INVERSION IN 24 MONTHS": "#34A853"}.get(yc["status"], "#9AA0A6")
     v_held = sum(vl["signal"][k] for k in ("cond_low_above_sma", "cond_close_10pct_above_sma", "cond_close_below_open")) if vl["close"] is not None else 0
+    spy_st = m_struct.get("SPY", {})
+    oas_col = "#34A853" if (m_oas.get("bps") is not None and m_oas["bps"] < 350) else ("#E8B33D" if (m_oas.get("bps") is not None and m_oas["bps"] < 600) else "#E05252")
+    fed_liq = m_liq.get("fed_liquidity", {})
 
     ck = st.columns(4)
     ck[0].markdown(
         "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Trend &amp; Structure</div>"
         f"<div class='hg-row'><span class='k'>Bear Catcher (BCC)</span><span class='v' style='color:{bcc_col}'>{bcc['bcc'] if bcc['bcc'] is not None else '—'} / 7</span></div>"
         f"<div class='hg-row'><span class='k'>QQQ / SPY / IWM &gt; MAs</span><span class='v'>{ma_counts['QQQ']}/6 · {ma_counts['SPY']}/6 · {ma_counts['IWM']}/6</span></div>"
+        f"<div class='hg-row'><span class='k'>SPY vs 200d / 52w DD</span><span class='v'>{fmt_sign(spy_st.get('pct_vs_sma200'),1,'%')} · {fmt_sign(spy_st.get('dd_52w_pct'),1,'%')}</span></div>"
         f"<div class='hg-row'><span class='k'>$NAHL vs WMA9</span><span class='v' style='color:{'#34A853' if nl['bullish'] else '#E05252'}'>{'BULLISH' if nl['bullish'] else ('BEARISH' if nl['bullish'] is False else '—')}</span></div>"
         "</div>",
         unsafe_allow_html=True,
     )
     ck[1].markdown(
-        "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Top &amp; Exhaustion Warnings</div>"
+        "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Top &amp; Distribution</div>"
         f"<div class='hg-row'><span class='k'>Top Gauge (QQQ)</span><span class='v' style='color:{tg_col}'>{'FIRING' if tg['firing'] else 'SILENT'} ({tg['days_since_last_fire'] if tg['days_since_last_fire'] is not None else '—'}d)</span></div>"
         f"<div class='hg-row'><span class='k'>Hindenburg Omen</span><span class='v' style='color:{hb_col}'>{hb['status']}</span></div>"
-        f"<div class='hg-row'><span class='k'>QQQE/QQQ · RSP/SPY vs 99d</span><span class='v'>{fmt(part['qqq']['pct_below_99d_high'],1)}% · {fmt(part['rsp']['pct_below_99d_high'],1)}%</span></div>"
+        f"<div class='hg-row'><span class='k'>Dist. Days (SPY / QQQ)</span><span class='v'>{m_spy_d.get('active_count','—')} · {m_qqq_d.get('active_count','—')} (25d)</span></div>"
+        f"<div class='hg-row'><span class='k'>QQQE · RSP vs 99d Hi</span><span class='v'>{fmt(part['qqq']['pct_below_99d_high'],1)}% · {fmt(part['rsp']['pct_below_99d_high'],1)}%</span></div>"
         f"<div class='hg-row'><span class='k'>Extreme High Bands</span><span class='v'>{dark_red_n} / 30</span></div>"
         "</div>",
         unsafe_allow_html=True,
     )
     ck[2].markdown(
-        "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Bottom &amp; Capitulation</div>"
+        "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Bottom &amp; Thrusts</div>"
         f"<div class='hg-row'><span class='k'>VIX Capitulation</span><span class='v'>{'TRIGGERED' if (vl['close'] and vl['signal']['triggered']) else 'OFF'} ({v_held}/3)</span></div>"
-        f"<div class='hg-row'><span class='k'>$BPNYA State</span><span class='v'>{bl['state'].upper() if bl['close'] is not None else '—'} ({fmt(bl['close'])})</span></div>"
-        f"<div class='hg-row'><span class='k'>ESBD (Fixed)</span><span class='v'>{fmt(esbd['value'])}% · {esbd['fixed']}</span></div>"
+        f"<div class='hg-row'><span class='k'>$BPNYA · ESBD</span><span class='v'>{bl['state'].upper() if bl['close'] is not None else '—'} · {fmt(esbd['value'],1)}%</span></div>"
+        f"<div class='hg-row'><span class='k'>ZBT EMA(10)</span><span class='v'>{fmt(m_zbt.get('ema10_pct'),1)}%{' (ARMED)' if m_zbt.get('armed') else ''}</span></div>"
+        f"<div class='hg-row'><span class='k'>90% Up / Dn Vol (20d)</span><span class='v'>{m_v90.get('up_90_last_20d',0)} Up · {m_v90.get('down_90_last_20d',0)} Dn</span></div>"
         f"<div class='hg-row'><span class='k'>Extreme Low Bands</span><span class='v'>{dark_grn_n} / 30</span></div>"
         "</div>",
         unsafe_allow_html=True,
     )
     ck[3].markdown(
-        "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Macro &amp; Internals</div>"
-        f"<div class='hg-row'><span class='k'>Yield Curve 3M–10Y</span><span class='v' style='color:{yc_col}'>{fmt(yc['spread'])}pp</span></div>"
-        f"<div class='hg-row'><span class='k'>24m Regime</span><span class='v' style='font-size:11px;color:{yc_col}'>{yc['status']}</span></div>"
-        f"<div class='hg-row'><span class='k'>McC OSC · DVOL%</span><span class='v'>{fmt(ml['mcc_osc'],1)} · {fmt(ml['dvol_pct'],1)}%</span></div>"
-        f"<div class='hg-row'><span class='k'>McC SUMM</span><span class='v'>{fmt(ml['mcc_summ'],1)}</span></div>"
+        "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Macro &amp; Credit Regime</div>"
+        f"<div class='hg-row'><span class='k'>HY OAS · HYG/IEF 50d</span><span class='v' style='color:{oas_col}'>{fmt(m_oas.get('bps'),0)} bps · {fmt_sign(m_hyg.get('pct_vs_50d_ma'),1,'%')}</span></div>"
+        f"<div class='hg-row'><span class='k'>3M–10Y · 10Y 20d Vel</span><span class='v' style='color:{yc_col}'>{fmt(yc['spread'])}pp · {fmt_sign(tnx_v,0,'bp')}</span></div>"
+        f"<div class='hg-row'><span class='k'>HV20 · 1% Days (20d)</span><span class='v'>{fmt(m_vol.get('hv20'),1)}% · {m_vol.get('one_pct_days_20d','—')}d</span></div>"
+        f"<div class='hg-row'><span class='k'>Corr(SPY,TLT) 60d</span><span class='v'>{fmt_sign((m_vol.get('spy_tlt_corr') or {}).get('value'),2)}</span></div>"
+        f"<div class='hg-row'><span class='k'>Fed Net Liq · DXY</span><span class='v'>${fmt(fed_liq.get('net_bn'),0)}B · {fmt((m_liq.get('dxy') or {}).get('value'),1)}</span></div>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -389,7 +428,6 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
             f"({v_held} of 3) — low > 10d SMA {_marks[0]} · "
             f"close ≥ SMA +10% {_marks[1]} · close < open {_marks[2]}"
         )
-        # VIX trailing 1-year chart (close vs 10d SMA + VIX/VIX3M ratio)
         vf_plot = vf.copy()
         vf_plot["sma10"] = vf_plot["vix_close"].rolling(10).mean()
         vf_plot["ratio"] = vf_plot["vix_close"] / vf_plot["vix3m_close"]
@@ -406,7 +444,7 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
             vfig.update_yaxes(title_text="Ratio", row=2, col=1)
             st.plotly_chart(vfig, width="stretch")
 
-    # --- $NAHL + chart
+    # --- $NAHL
     st.subheader("$NAHL — Nasdaq Net New Highs vs 9-day WMA")
     if nl["close"] is None:
         st.write("**$NAHL** — No reading — no $NAHL close stored yet.")
@@ -643,14 +681,6 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
             {"Condition": "New highs ≤ 2 × new lows", "Latest": "—" if hb["highs"] is None or hb["lows"] is None else f"{hb['highs']:.0f} ≤ {2 * hb['lows']:.0f}", "Met": "✓" if _c["c4"] else "✗"},
         ])
         st.dataframe(_cond, width="stretch", hide_index=True)
-        with st.expander("Hindenburg Omen Fire History"):
-            _hh = dd.hindenburg_history(nya, obs)
-            if len(_hh):
-                _h = _hh.reset_index().copy()
-                _h["Date"] = _h["date"].dt.strftime("%Y-%m-%d")
-                st.dataframe(_h, width="stretch", hide_index=True)
-            else:
-                st.write("No fires in stored history — history builds from Nov 16, 2026.")
 
     # --- Yield Curve
     st.subheader("Yield Curve (3M–10Y)")
@@ -694,7 +724,7 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
         ecols[1].metric("Original (fixed)", esbd["fixed"])
         ecols[2].metric("Current (statistical)", esbd["statistical"])
 
-    # --- VIX 20y episodes (collapsible so Overview stays tight)
+    # --- VIX 20y episodes
     with st.expander("VIX Capitulation — 20-Year Episode Tables & Bullish Triggers"):
         _ve = dd.vix_episodes(vf)
         _vix_labels = {
@@ -715,7 +745,7 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
             _tdf.columns = ["First", "Last", "Trigger days", "Max VIX close"]
             st.dataframe(_tdf, width="stretch", hide_index=True)
 
-    # --- Band status table with filter
+    # --- Band status table
     st.subheader("Signal bands — every indicator, latest reading")
     b_filter = st.radio("Filter bands", ["All (30)", "Extremes only", "Active (non-neutral)", "No reading"], horizontal=True)
     show = bands[["label", "description", "group", "freq", "value", "band", "last_date"]].copy()
@@ -751,9 +781,211 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf):
     st.caption("SMA uses the workbook's calendar-window definition ([TODAY()−N, TODAY()]); EMA is SMA-seeded and same-day.")
 
 
+def page_macro_regime(macro):
+    st.markdown("### Macro & Regime Cockpit")
+    st.caption(
+        f"Macro series as of **{macro.get('as_of') or 'No reading'}** · 100% automated from Yahoo Finance & FRED public CSVs. "
+        "Six independent institutional regime pillars — no black-box composite score."
+    )
+
+    # 1. CREDIT STRESS
+    st.subheader("1. Credit Spreads & Systemic Stress")
+    cred = macro.get("credit", {})
+    oas = cred.get("hy_oas", {})
+    hyg = cred.get("hyg_ief", {})
+    lqd = cred.get("lqd_ief", {})
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(f"US High-Yield OAS ({oas.get('date') or '—'})", f"{fmt(oas.get('bps'), 0)} bps",
+              fmt_sign(oas.get("change_20d_bps"), 0, " bps (20d)"), delta_color="inverse")
+    c2.metric("HY OAS Tier & 5y Rank", oas.get("tier", "No reading"),
+              f"5y pct rank: {fmt(oas.get('pct_rank_5y'), 0)}%" if oas.get("pct_rank_5y") is not None else None)
+    c3.metric(f"HYG / IEF ({hyg.get('date') or '—'})", fmt(hyg.get("value"), 4),
+              f"{fmt_sign(hyg.get('pct_vs_50d_ma'), 2, '%')} vs 50d MA")
+    c4.metric(f"LQD / IEF ({lqd.get('date') or '—'})", fmt(lqd.get("value"), 4),
+              f"{fmt_sign(lqd.get('pct_vs_50d_ma'), 2, '%')} vs 50d MA")
+
+    ch_l, ch_r = st.columns(2)
+    if oas.get("history"):
+        of = pd.DataFrame(oas["history"])
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=of["date"], y=of["bps"], name="HY OAS (bps)", line=dict(color="#E05252", width=1.8), fill="tozeroy", fillcolor="rgba(224,82,82,0.08)"))
+        fig.add_hline(y=350, line_dash="dash", line_color="#34A853", annotation_text="350 Benign")
+        fig.add_hline(y=450, line_dash="dash", line_color="#E8B33D", annotation_text="450 Elevated")
+        fig.add_hline(y=600, line_dash="dash", line_color="#E05252", annotation_text="600 Stress")
+        _style_fig(fig, "ICE BofA US High-Yield OAS (FRED BAMLH0A0HYM2)", y_title="bps", height=340)
+        ch_l.plotly_chart(fig, width="stretch")
+    if hyg.get("history"):
+        hf = pd.DataFrame(hyg["history"])
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=hf["date"], y=hf["value"], name="HYG / IEF", line=dict(color="#5B8DEF", width=1.8)))
+        fig.add_trace(go.Scatter(x=hf["date"], y=hf["ma50"], name="50d MA", line=dict(color="#E8B33D", dash="dash", width=1.4)))
+        _style_fig(fig, "HYG / IEF High-Yield Credit Ratio vs 50d MA", y_title="Ratio", height=340)
+        ch_r.plotly_chart(fig, width="stretch")
+
+    # 2. CROSS-ASSET LEADERSHIP
+    st.subheader("2. Cross-Asset Risk-On / Risk-Off Leadership")
+    ratios = (macro.get("leadership") or {}).get("ratios", [])
+    if ratios:
+        ldf = pd.DataFrame([
+            {
+                "Ratio": r["label"],
+                "What It Measures": r["description"],
+                "Latest": fmt(r["value"], 4),
+                "20d % Chg": fmt_sign(r["pct_20d"], 2, "%"),
+                "% vs 50d MA": fmt_sign(r["pct_vs_50d_ma"], 2, "%"),
+                "% vs 99d High": fmt_sign(r["pct_below_99d_high"], 2, "%"),
+                "Trend": "▲ Above 50d MA" if r["above_50d_ma"] else ("▼ Below 50d MA" if r["above_50d_ma"] is False else "No reading"),
+            }
+            for r in ratios
+        ])
+        st.dataframe(ldf, width="stretch", hide_index=True)
+
+        lfig = go.Figure()
+        for i, r in enumerate(ratios):
+            h = r.get("history") or []
+            if len(h) >= 2:
+                base = h[0]["value"] or 1.0
+                lfig.add_trace(go.Scatter(
+                    x=[x["date"] for x in h],
+                    y=[(x["value"] / base) * 100.0 for x in h],
+                    mode="lines", name=r["label"],
+                    line=dict(color=PALETTE[i % len(PALETTE)], width=1.7),
+                ))
+        lfig.add_hline(y=100, line_dash="dot", line_color="#687385")
+        _style_fig(lfig, "Leadership Ratios — Trailing 1 Year (Indexed to 100)", y_title="Index (start = 100)", height=360)
+        st.plotly_chart(lfig, width="stretch")
+
+    # 3. VOLATILITY, CHOP & STOCK-BOND CORRELATION
+    st.subheader("3. Volatility, Chop & Stock–Bond Correlation")
+    vr = macro.get("vol_regime", {})
+    corr = vr.get("spy_tlt_corr", {})
+    v1, v2, v3, v4, v5, v6 = st.columns(6)
+    v1.metric("SPY HV20 (Realized)", f"{fmt(vr.get('hv20'), 1)}%")
+    v2.metric("VRP (VIX − HV20)", fmt_sign(vr.get("vrp"), 1, " pt"))
+    v3.metric("1% Days (20d Chop)", f"{vr.get('one_pct_days_20d', '—')} / 20", vr.get("chop_tier", ""))
+    v4.metric("^VVIX (Vol-of-Vol)", fmt((vr.get("vvix") or {}).get("value"), 1),
+              f"20d avg {fmt((vr.get('vvix') or {}).get('avg_20d'), 1)}")
+    v5.metric("^SKEW (Tail Risk)", fmt((vr.get("skew") or {}).get("value"), 1),
+              f"20d avg {fmt((vr.get('skew') or {}).get('avg_20d'), 1)}")
+    v6.metric("60d Corr(SPY, TLT)", fmt_sign(corr.get("value"), 2), corr.get("regime", ""))
+
+    vc1, vc2 = st.columns(2)
+    if vr.get("history"):
+        vh = pd.DataFrame(vr["history"])
+        vfig = go.Figure()
+        vfig.add_trace(go.Scatter(x=vh["date"], y=vh["vix"], name="^VIX (Implied)", line=dict(color="#E05252", width=1.7)))
+        vfig.add_trace(go.Scatter(x=vh["date"], y=vh["hv20"], name="SPY HV20 (Realized)", line=dict(color="#5B8DEF", width=1.7)))
+        _style_fig(vfig, "Implied (^VIX) vs 20-Day Realized Volatility (SPY HV20)", y_title="Annualized Vol %", height=330)
+        vc1.plotly_chart(vfig, width="stretch")
+    if corr.get("history"):
+        cf = pd.DataFrame(corr["history"])
+        cfig = go.Figure()
+        cfig.add_trace(go.Scatter(x=cf["date"], y=cf["corr"], name="60d Corr(SPY, TLT)", line=dict(color="#B07FE8", width=1.8)))
+        cfig.add_hline(y=0.15, line_dash="dash", line_color="#E05252", annotation_text="+0.15 Rate Shock")
+        cfig.add_hline(y=-0.15, line_dash="dash", line_color="#34A853", annotation_text="−0.15 Bond Hedge")
+        cfig.add_hline(y=0, line_color="#687385", line_width=1)
+        _style_fig(cfig, "60-Day Rolling Stock–Bond Correlation (SPY vs TLT)", y_title="Correlation", height=330)
+        vc2.plotly_chart(cfig, width="stretch")
+
+    # 4. LIQUIDITY, DOLLAR & RATE VELOCITY
+    st.subheader("4. Macro Liquidity, Dollar & Rate Velocity")
+    lr = macro.get("liquidity_rates", {})
+    fl = lr.get("fed_liquidity", {})
+    tv = lr.get("tnx_velocity", {})
+    dxy = lr.get("dxy", {})
+    mv = lr.get("move", {})
+    l1, l2, l3, l4 = st.columns(4)
+    l1.metric(f"Fed Net Liquidity ({fl.get('date') or '—'})", f"${fmt(fl.get('net_bn'), 0)}B",
+              f"4w {fmt_sign(fl.get('change_4w_bn'), 0, 'B')} · 13w {fmt_sign(fl.get('change_13w_bn'), 0, 'B')}")
+    l2.metric("10Y Yield (^TNX) 20d Vel", fmt_sign(tv.get("vel_20d_bps"), 1, " bps"), tv.get("flag", ""))
+    l3.metric(f"US Dollar Index (DXY)", fmt(dxy.get("value"), 2),
+              f"{fmt_sign(dxy.get('pct_vs_50d_ma'), 2, '%')} vs 50d MA")
+    l4.metric("Bond Volatility (^MOVE)", fmt(mv.get("value"), 1), mv.get("tier", ""))
+    if fl.get("walcl_bn") is not None:
+        st.caption(
+            f"Fed Net Liquidity = WALCL (${fl['walcl_bn']:,.1f}B) − TGA (${fl['tga_bn']:,.1f}B) "
+            f"− ON RRP (${fl['rrp_bn']:,.1f}B) = ${fl['net_bn']:,.1f}B (FRED weekly Wednesday dates)."
+        )
+
+    lc1, lc2 = st.columns(2)
+    if fl.get("history"):
+        ff = pd.DataFrame(fl["history"])
+        ffig = go.Figure()
+        ffig.add_trace(go.Scatter(x=ff["date"], y=ff["net_bn"], name="Fed Net Liquidity ($B)", line=dict(color="#34A853", width=1.8), fill="tozeroy", fillcolor="rgba(52,168,83,0.08)"))
+        _style_fig(ffig, "Fed Net Liquidity (WALCL − TGA − RRP, $ Billions)", y_title="$ Billions", height=320)
+        lc1.plotly_chart(ffig, width="stretch")
+    if dxy.get("history"):
+        df_d = pd.DataFrame(dxy["history"])
+        dfig = go.Figure()
+        dfig.add_trace(go.Scatter(x=df_d["date"], y=df_d["value"], name="DXY", line=dict(color="#5B8DEF", width=1.8)))
+        dfig.add_trace(go.Scatter(x=df_d["date"], y=df_d["ma50"], name="50d MA", line=dict(color="#E8B33D", dash="dash", width=1.4)))
+        _style_fig(dfig, "US Dollar Index (DXY) vs 50-Day MA", y_title="DXY", height=320)
+        lc2.plotly_chart(dfig, width="stretch")
+
+    # 5. BREADTH THRUSTS & INSTITUTIONAL DISTRIBUTION
+    st.subheader("5. Breadth Thrusts & Institutional Distribution")
+    th = macro.get("thrusts", {})
+    zbt = th.get("zbt", {})
+    v90 = th.get("volume_90pct", {})
+    dist = th.get("distribution", {})
+    d_spy, d_qqq = dist.get("SPY", {}), dist.get("QQQ", {})
+    t1, t2, t3, t4 = st.columns(4)
+    t1.metric("Zweig Breadth Thrust EMA(10)", f"{fmt(zbt.get('ema10_pct'), 1)}%",
+              "TRIGGERED!" if zbt.get("triggered") else (f"ARMED since {zbt.get('armed_since')}" if zbt.get("armed") else "Not armed"))
+    t2.metric("90% Volume Days (20d)", f"{v90.get('up_90_last_20d', 0)} Up · {v90.get('down_90_last_20d', 0)} Down",
+              f"Latest DVOL% {fmt(v90.get('latest_dvol_pct'), 1)}%")
+    t3.metric("SPY Dist. Days (25d)", f"{d_spy.get('active_count', '—')}", d_spy.get("status", ""))
+    t4.metric("QQQ Dist. Days (25d)", f"{d_qqq.get('active_count', '—')}", d_qqq.get("status", ""))
+
+    if zbt.get("history"):
+        zf = pd.DataFrame(zbt["history"])
+        zfig = go.Figure()
+        zfig.add_trace(go.Scatter(x=zf["date"], y=zf["ema10_pct"], name="ZBT 10d EMA %", line=dict(color="#5B8DEF", width=1.8)))
+        zfig.add_hline(y=61.5, line_dash="dash", line_color="#34A853", annotation_text="61.5% Thrust Trigger")
+        zfig.add_hline(y=40.0, line_dash="dash", line_color="#E8B33D", annotation_text="40.0% Arming Line")
+        _style_fig(zfig, "Zweig Breadth Thrust — 10-Day EMA of NYSE Adv / (Adv + Dec)", y_title="%", height=300)
+        st.plotly_chart(zfig, width="stretch")
+
+    dt1, dt2 = st.columns(2)
+    with dt1:
+        st.markdown("**Active SPY Distribution Days (trailing 25d)**")
+        if d_spy.get("active_days"):
+            st.dataframe(pd.DataFrame(d_spy["active_days"])[["date", "close", "pct", "vol_chg_pct", "sessions_ago"]], width="stretch", hide_index=True)
+        else:
+            st.write("No active SPY distribution days.")
+    with dt2:
+        st.markdown("**Active QQQ Distribution Days (trailing 25d)**")
+        if d_qqq.get("active_days"):
+            st.dataframe(pd.DataFrame(d_qqq["active_days"])[["date", "close", "pct", "vol_chg_pct", "sessions_ago"]], width="stretch", hide_index=True)
+        else:
+            st.write("No active QQQ distribution days.")
+
+    if v90.get("events"):
+        with st.expander("Recent 90% Up / 90% Down Volume Days (Lowry's, from stored DVOL%)"):
+            st.dataframe(pd.DataFrame(list(reversed(v90["events"]))), width="stretch", hide_index=True)
+
+    # 6. STRUCTURAL TREND & DRAWDOWN
+    st.subheader("6. Structural Trend (200-Day SMA) & 52-Week Drawdown")
+    struct = macro.get("structural", [])
+    if struct:
+        sdf = pd.DataFrame([
+            {
+                "Ticker": r["ticker"],
+                "Date": r["date"] or "—",
+                "Close": fmt(r["close"], 2),
+                "200d SMA": fmt(r["sma200"], 2),
+                "% vs 200d SMA": fmt_sign(r["pct_vs_sma200"], 2, "%"),
+                "52w High": fmt(r["high_52w"], 2),
+                "52w Drawdown": fmt_sign(r["dd_52w_pct"], 2, "%"),
+                "Days Since 52w High": r["days_since_52w_high"] if r["days_since_52w_high"] is not None else "—",
+            }
+            for r in struct
+        ])
+        st.dataframe(sdf, width="stretch", hide_index=True)
+
+
 def page_breadth(obs, closes, bands):
     st.markdown("### Market breadth & Cross-Universe Heatmap")
-    # Cross-Universe Breadth Heatmap
     bmap = bands.set_index("indicator")
     hm_rows = []
     for u, codes in dd.UNIVERSES.items():
@@ -804,7 +1036,6 @@ def page_breadth(obs, closes, bands):
         })
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
-    # Fixed Split-Scale Other Breadth Gauges ($USHL on top, 0-100% below)
     st.subheader("Other breadth gauges (split-scale: $USHL vs 0–100%)")
     gfig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.42, 0.58], vertical_spacing=0.06)
     u_s = obs["ushl"].dropna()
@@ -825,7 +1056,6 @@ def page_breadth(obs, closes, bands):
     gfig.update_yaxes(title_text="% (0–100)", range=[0, 100], row=2, col=1)
     st.plotly_chart(gfig, width="stretch")
 
-    # ESBD
     st.subheader("Extremely Simple Bottom Detector (ESBD)")
     esbd = dd.esbd_latest(obs)
     series = dd.esbd_series(obs)
@@ -937,10 +1167,13 @@ def page_extremes(obs, extr):
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 
-def page_historical(obs, events):
+def page_historical(obs):
     st.markdown("### Historical Lab")
-    st.caption("Compare indicators across regimes with scale normalization and macro calendar markers.")
-    all_codes = [c for c in obs.columns if c not in ("qqq_pct", "spy_pct", "iwm_pct", "vix_pct")]
+    st.caption("Compare breadth, volatility, and sentiment indicators across regimes with scale normalization.")
+    all_codes = [
+        c for c in obs.columns
+        if c not in ("qqq_pct", "spy_pct", "iwm_pct", "vix_pct") and not str(c).startswith("tqqq_")
+    ]
     bundles = {
         "Default": ["ndfd", "composite_bullish_pct", "fear_greed", "vix_close"],
         "Capitulation Bundle": ["vix_close", "nctw", "ndfd", "esbd", "nahl"],
@@ -984,28 +1217,16 @@ def page_historical(obs, events):
                 plot_df[c] = (s - float(s.mean())) / (sd or 1.0)
             else:
                 plot_df[c] = s
-        fig = line_chart(plot_df, codes, f"Historical Comparison — {scale_mode}", y_title=scale_mode, height=430)
-        ev = events[(events["date"] >= pd.Timestamp(start)) & (events["date"] <= pd.Timestamp(end))]
-        for _, e in ev.head(20).iterrows():
-            fig.add_vline(x=e["date"], line_dash="dot", line_color="#687385",
-                          annotation_text=str(e["text"])[:24], annotation_position="top")
+        fig = line_chart(plot_df, codes, f"Historical Comparison — {scale_mode}", y_title=scale_mode, height=450)
         st.plotly_chart(fig, width="stretch")
-
-    st.subheader("Events in range")
-    ev = events[(events["date"] >= pd.Timestamp(start)) & (events["date"] <= pd.Timestamp(end))]
-    if len(ev):
-        ev_show = ev.copy()
-        ev_show["date"] = ev_show["date"].dt.strftime("%Y-%m-%d")
-        st.dataframe(ev_show, width="stretch", hide_index=True)
-    else:
-        st.write("No events recorded in this range.")
 
 
 def page_explorer(obs, coverage):
     st.markdown("### Data explorer")
-    st.caption("Every observation in the store, filterable. Blank means no reading that day — never zero.")
-    groups = st.multiselect("Groups", sorted(coverage["group"].unique()), default=sorted(coverage["group"].unique()))
-    codes = coverage[coverage["group"].isin(groups)]["indicator"].tolist()
+    st.caption("Every indicator observation in the store, filterable. Blank means no reading that day — never zero.")
+    cov_clean = coverage[~coverage["indicator"].str.startswith("tqqq_")].copy()
+    groups = st.multiselect("Groups", sorted(cov_clean["group"].unique()), default=sorted(cov_clean["group"].unique()))
+    codes = cov_clean[cov_clean["group"].isin(groups)]["indicator"].tolist()
     sel = st.multiselect("Indicators", codes, default=codes[:8], format_func=lambda c: INDICATORS.get(c, {}).get("label", c))
     col1, col2 = st.columns(2)
     start = col1.date_input("From", value=obs.index.min().date(), min_value=obs.index.min().date(), max_value=obs.index.max().date())
@@ -1014,49 +1235,16 @@ def page_explorer(obs, coverage):
     st.dataframe(view, width="stretch")
     st.download_button("Download filtered CSV", view.to_csv().encode(), "market_monitor.csv", "text/csv")
     with st.expander("Coverage — first/last reading per indicator"):
-        cov = coverage.copy()
+        cov = cov_clean.copy()
         for c in ("first", "last"):
             cov[c] = cov[c].dt.strftime("%Y-%m-%d")
         st.dataframe(cov, width="stretch", hide_index=True)
 
 
-def page_events(thinking, events, tqqq):
-    st.markdown("### Events & notes")
-    st.subheader("Thinking — the market journal")
-    th = thinking.sort_values("date", ascending=False)
-    if len(th):
-        th_show = th.copy()
-        th_show["date"] = th_show["date"].dt.strftime("%Y-%m-%d")
-        st.dataframe(th_show[["date", "text"]], width="stretch", hide_index=True)
-    else:
-        st.write("No Thinking notes.")
-
-    st.subheader("Events — macro calendar")
-    q = st.text_input("Filter macro events", placeholder="FOMC, CPI, PMI, NFP…")
-    ev = events.sort_values("date", ascending=False)
-    if q.strip():
-        ev = ev[ev["text"].str.contains(q.strip(), case=False, na=False)]
-    ev_show = ev.copy()
-    ev_show["date"] = ev_show["date"].dt.strftime("%Y-%m-%d")
-    st.dataframe(ev_show[["date", "text"]], width="stretch", hide_index=True)
-
-    st.subheader("TQQQ position log (2025 sheet only)")
-    st.caption("Discretionary log seeded at 100 on 2024-12-16. No TQQQ log exists for 2026.")
-    if len(tqqq):
-        fig = go.Figure()
-        h = tqqq.dropna(subset=["holding"])
-        fig.add_trace(go.Scatter(x=h["date"], y=h["holding"], mode="lines", name="Holding", line=dict(color="#5B8DEF", width=1.8)))
-        _style_fig(fig, "TQQQ Holding Over Time", y_title="Shares", height=300)
-        st.plotly_chart(fig, width="stretch")
-        tq_show = tqqq.sort_values("date", ascending=False).copy()
-        tq_show["date"] = tq_show["date"].dt.strftime("%Y-%m-%d")
-        st.dataframe(tq_show, width="stretch", hide_index=True)
-
-
 # ---------------------------------------------------------------- shell
 def main():
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-    obs, closes, pcloses, bands, extr, events, thinking, tqqq, wb_ma, coverage, vf = load_all()
+    obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro = load_all()
 
     st.sidebar.title("Shiny's Market Monitor")
     page = st.sidebar.radio("Section", PAGES)
@@ -1068,10 +1256,9 @@ def main():
     st.sidebar.markdown(f"**Breadth through {last.strftime('%Y-%m-%d')}**")
     st.sidebar.caption(
         f"{len(obs)} trading days · {first.strftime('%Y-%m-%d')} → {last.strftime('%Y-%m-%d')} · "
-        f"Prices through {price_last.strftime('%Y-%m-%d')}"
+        f"Prices {price_last.strftime('%Y-%m-%d')} · Macro {macro.get('as_of') or '—'}"
     )
 
-    # Last local sync audit
     sync_rep = load_last_sync()
     if sync_rep:
         st.sidebar.markdown(
@@ -1083,7 +1270,7 @@ def main():
 
     skip_sheets = st.sidebar.checkbox("Offline refresh (skip live sheet)", value=False)
     if st.sidebar.button("Refresh data"):
-        with st.spinner("Refreshing workbook, prices, VIX, and static HTML…"):
+        with st.spinner("Refreshing workbook, prices, VIX, Macro, and static HTML…"):
             cmd = [sys.executable, str(ROOT / "scripts" / "sync_local.py"),
                    "--skip-scrape", "--no-prompt", "--skip-tests"]
             if skip_sheets:
@@ -1099,13 +1286,14 @@ def main():
 
     st.sidebar.markdown("---")
     st.sidebar.caption(
-        "Run `sync.bat` for full 4-source Playwright sync + pytest verification + rebuild. "
-        "Static HTML saved to `dashboard/index.html`."
+        "Run `sync.bat` for full 4-source Playwright sync + Macro refresh + pytest verification + rebuild."
     )
-    st.title("Shiny's Market Monitor")
+    st.title("Shiny's Market Monitor — Macro & Regime")
 
     if page == "Market Overview":
-        page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf)
+        page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro)
+    elif page == "Macro & Regime":
+        page_macro_regime(macro)
     elif page == "Market Breadth":
         page_breadth(obs, closes, bands)
     elif page == "Moving Averages":
@@ -1113,11 +1301,9 @@ def main():
     elif page == "Extreme Values":
         page_extremes(obs, extr)
     elif page == "Historical Analysis":
-        page_historical(obs, events)
-    elif page == "Data Explorer":
-        page_explorer(obs, coverage)
+        page_historical(obs)
     else:
-        page_events(thinking, events, tqqq)
+        page_explorer(obs, coverage)
 
 
 if __name__ == "__main__":

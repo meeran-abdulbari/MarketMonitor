@@ -1,4 +1,4 @@
-"""Build the Holy Grail standalone HTML dashboard from dashboard/static_data.json.
+"""Build the Holy Grail Macro & Breadth standalone HTML dashboard from dashboard/static_data.json.
 
 Strict rules (docs/STATIC_BUILD_SPEC.md):
 - Never recompute workbook SMAs, EMAs, bands, ratios, spreads, or episodes.
@@ -6,6 +6,7 @@ Strict rules (docs/STATIC_BUILD_SPEC.md):
   (`allow_nan=False`, rejecting any bare NaN/Infinity tokens).
 - Never invent a composite score or overall market bullish/bearish verdict.
 - Missing readings always display as "No reading" / "—", never zero.
+- Excludes personal Market Journal, Macro Events, and TQQQ log.
 
 Run: venv\\Scripts\\python.exe scripts\\build_html.py
 Output: dashboard/index.html
@@ -39,7 +40,10 @@ def _escape_script_json(serialized: str) -> str:
 def build_html(json_path: Path = STATIC_JSON, out_path: Path = OUT_HTML,
                sync_report_path: Path = LAST_SYNC) -> Path:
     data = _load_strict_json(json_path)
-    # Content hash excluding wall-clock meta.generated
+    # Belt-and-suspenders: strip any personal journal/events/tqqq keys if present
+    for k in ("events", "thinking", "tqqq"):
+        data.pop(k, None)
+
     hash_obj = dict(data)
     if isinstance(hash_obj.get("meta"), dict):
         hash_obj["meta"] = {k: v for k, v in hash_obj["meta"].items()
@@ -56,7 +60,6 @@ def build_html(json_path: Path = STATIC_JSON, out_path: Path = OUT_HTML,
         try:
             raw_sync = _load_strict_json(sync_report_path)
             if isinstance(raw_sync, dict):
-                # Embed only non-sensitive status fields (never local paths).
                 sync_obj = {
                     "ok": raw_sync.get("ok"),
                     "finished_at": raw_sync.get("finished_at"),
@@ -96,7 +99,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
 <link rel="icon" href="data:," />
-<title>Shiny's Market Monitor — Command Center</title>
+<title>Shiny's Market Monitor — Macro &amp; Regime Dashboard</title>
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
 <style>
   :root{
@@ -116,7 +119,6 @@ HTML_TEMPLATE = r"""<!doctype html>
   a:hover{text-decoration:underline}
   .wrap{max-width:1360px;margin:0 auto;padding:0 16px 72px}
 
-  /* sticky top bar + tabs */
   header.topbar{position:sticky;top:0;z-index:60;background:rgba(11,14,20,.94);
     backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
   .topbar-inner{max-width:1360px;margin:0 auto;padding:8px 16px 0}
@@ -148,21 +150,18 @@ HTML_TEMPLATE = r"""<!doctype html>
   nav.tabs .kbd{font-family:var(--mono);font-size:10px;color:var(--faint);border:1px solid var(--line);
     padding:0 4px;border-radius:4px}
 
-  /* collapsible methodology drawer */
   .meth-drawer{background:var(--panel2);border:1px solid var(--line);border-radius:var(--radius);
     padding:12px 16px;margin:12px 0 0;font-size:12.5px;color:var(--muted);display:none}
   .meth-drawer.open{display:block}
   .meth-drawer ul{margin:6px 0 0;padding-left:18px}
   .meth-drawer li{margin:4px 0}
 
-  /* alerts strip */
   .alerts-strip{display:flex;flex-wrap:wrap;gap:6px;align-items:center;
     background:var(--panel2);border:1px solid var(--line);border-radius:var(--radius);
     padding:9px 12px;margin:14px 0 12px;font-size:12.5px}
   .alerts-strip .alabel{font-weight:700;color:var(--muted);margin-right:4px;text-transform:uppercase;
     font-size:11px;letter-spacing:.05em}
 
-  /* sections & headings */
   section.tab-sec{padding-top:16px}
   body.tab-mode section.tab-sec{display:none}
   body.tab-mode section.tab-sec.active{display:block}
@@ -177,14 +176,13 @@ HTML_TEMPLATE = r"""<!doctype html>
     padding:10px 14px;margin:0 0 12px;font-size:12.5px;color:var(--muted)}
   .info-box.open{display:block}
 
-  /* cockpit 4-column signal matrix */
   .cockpit{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0 16px}
   @media(max-width:1100px){.cockpit{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @media(max-width:640px){.cockpit{grid-template-columns:1fr}}
-  .cockpit-col{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+  .cockpit-col{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;display:flex;flex-direction:column;gap:7px}
   .cockpit-col .ctitle{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);font-weight:700;
     border-bottom:1px solid var(--line);padding-bottom:6px;display:flex;justify-content:space-between;align-items:center}
-  .sig-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;padding:2px 0}
+  .sig-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.8px;padding:2px 0}
   .sig-row .k{color:var(--muted)}
   .sig-row .v{font-family:var(--mono);font-weight:600;text-align:right}
   .bit-pills{display:inline-flex;gap:4px}
@@ -192,7 +190,6 @@ HTML_TEMPLATE = r"""<!doctype html>
   .bit.on{background:#122B19;color:#57D179;border:1px solid #245B33}
   .bit.off{background:#2D1315;color:#F07171;border:1px solid #632428}
 
-  /* cards + sparklines */
   .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:11px 13px;position:relative}
   .card.click{cursor:pointer;transition:border-color .15s}
@@ -208,7 +205,6 @@ HTML_TEMPLATE = r"""<!doctype html>
   .up{color:var(--green)} .down{color:var(--red)} .amber{color:var(--amber)}
   .dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
 
-  /* unified hero card */
   .hero{display:flex;align-items:center;gap:18px;flex-wrap:wrap;background:var(--panel);
     border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
   .hero .hstate{font-family:var(--mono);font-size:34px;font-weight:800;line-height:1.05;letter-spacing:.01em}
@@ -217,7 +213,6 @@ HTML_TEMPLATE = r"""<!doctype html>
   .hero .hbits{font-family:var(--mono);font-size:12.5px;color:var(--muted);margin-top:5px}
   .hero .hbits b{color:var(--text)}
 
-  /* tables */
   .tblwrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}
   .tblwrap.tall{max-height:520px;overflow-y:auto}
   table{border-collapse:collapse;width:100%;font-size:13px}
@@ -237,10 +232,8 @@ HTML_TEMPLATE = r"""<!doctype html>
   .pill{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:99px;
     font-size:11.5px;font-weight:600;white-space:nowrap}
 
-  /* breadth heatmap */
   .hmap td.hcell{text-align:center;font-family:var(--mono);font-weight:700;border-radius:4px;cursor:pointer}
 
-  /* controls */
   .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
   .controls label{font-size:12.5px;color:var(--muted);font-weight:600}
   select,input[type="date"],input[type="search"]{background:var(--panel);color:var(--text);
@@ -251,7 +244,6 @@ HTML_TEMPLATE = r"""<!doctype html>
   @media(max-width:960px){.chart-grid{grid-template-columns:1fr}}
   .chartfail{color:var(--muted);font-size:13px;padding:18px}
 
-  /* checkbox pickers */
   .picker{background:var(--panel2);border:1px solid var(--line);border-radius:var(--radius);
     padding:9px 12px;max-height:175px;overflow-y:auto;margin-bottom:10px}
   .picker .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:1px 12px}
@@ -259,13 +251,11 @@ HTML_TEMPLATE = r"""<!doctype html>
   .picker input[type="checkbox"]{width:15px;height:15px;accent-color:var(--green);flex:none}
   .picker .ptitle{font-size:11.5px;color:var(--faint);font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}
 
-  /* upgraded extremes gauge */
   .posbar{position:relative;height:9px;border-radius:99px;min-width:120px;display:inline-block;vertical-align:middle;
     background:linear-gradient(90deg, rgba(52,168,83,.45) 0%, rgba(52,168,83,.18) 18%, #262C38 25%, #262C38 75%, rgba(224,82,82,.18) 82%, rgba(224,82,82,.45) 100%)}
   .posbar i.cur{position:absolute;top:-3px;width:4px;height:15px;background:#fff;border-radius:2px;box-shadow:0 0 4px rgba(0,0,0,.8)}
   .posbar i.prev{position:absolute;top:-1px;width:2px;height:11px;background:rgba(255,255,255,.35);border-radius:2px}
 
-  /* details / collapsibles */
   details{background:var(--panel2);border:1px solid var(--line);border-radius:var(--radius);padding:8px 13px;margin-top:10px}
   summary{cursor:pointer;font-weight:600;font-size:13.5px;min-height:30px;display:flex;align-items:center;gap:6px;color:var(--text)}
   .warn-box{background:#2A2010;border:1px solid #6B5518;color:#F2D38A;border-radius:var(--radius);
@@ -273,9 +263,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   .rowcount{color:var(--faint);font-size:12px;margin:4px 0 6px}
   .tblgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px}
   .tblgrid h4{font-size:13px;margin:0 0 6px;color:var(--muted)}
-  .journal td.text{white-space:pre-wrap;min-width:280px}
 
-  /* slide-over indicator inspector */
   .drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:90;display:none}
   .drawer-backdrop.open{display:block}
   .drawer{position:fixed;top:0;right:0;bottom:0;width:min(680px,96vw);background:var(--bg);
@@ -294,7 +282,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   <div class="topbar-inner">
     <div class="telemetry">
       <div class="brand">
-        <h1>Shiny's Market Monitor</h1>
+        <h1>Shiny's Market Monitor — Macro</h1>
         <div class="badges" id="header-badges"></div>
       </div>
       <div class="top-actions">
@@ -305,12 +293,12 @@ HTML_TEMPLATE = r"""<!doctype html>
     </div>
     <nav class="tabs" id="topnav">
       <button type="button" data-tab="overview" class="active">Command Center <span class="kbd">1</span></button>
-      <button type="button" data-tab="breadth">Breadth &amp; ESBD <span class="kbd">2</span></button>
-      <button type="button" data-tab="moving-averages">Moving Averages <span class="kbd">3</span></button>
-      <button type="button" data-tab="extremes">Extreme Values <span class="kbd">4</span></button>
-      <button type="button" data-tab="historical">Historical Lab <span class="kbd">5</span></button>
-      <button type="button" data-tab="explorer">Data Explorer <span class="kbd">6</span></button>
-      <button type="button" data-tab="events-notes">Journal &amp; Events <span class="kbd">7</span></button>
+      <button type="button" data-tab="macro-regime">Macro &amp; Regime <span class="kbd">2</span></button>
+      <button type="button" data-tab="breadth">Breadth &amp; ESBD <span class="kbd">3</span></button>
+      <button type="button" data-tab="moving-averages">Moving Averages <span class="kbd">4</span></button>
+      <button type="button" data-tab="extremes">Extreme Values <span class="kbd">5</span></button>
+      <button type="button" data-tab="historical">Historical Lab <span class="kbd">6</span></button>
+      <button type="button" data-tab="explorer">Data Explorer <span class="kbd">7</span></button>
     </nav>
   </div>
 </header>
@@ -346,7 +334,7 @@ HTML_TEMPLATE = r"""<!doctype html>
         <button class="info-toggle" type="button" data-info="info-mcc">ⓘ Rules</button>
       </div>
     </div>
-    <div class="info-box" id="info-mcc">NYSE up/down volume, McClellan Oscillator, and Summation Index from mcoscillator.com (display only — no signal, no band, no score). Stored as published, never recomputed. SUMM below zero and falling = breadth deteriorating; turning up from a deep low = improving.</div>
+    <div class="info-box" id="info-mcc">NYSE up/down volume, McClellan Oscillator, and Summation Index from mcoscillator.com (display only — no signal, no band, no score). Stored as published, never recomputed.</div>
     <div class="cards" id="mcc-cards"></div>
     <div class="cards" id="mcc-summ-cards" style="margin-top:8px"></div>
     <div class="chart" id="mcc-chart" style="margin-top:10px"></div>
@@ -369,7 +357,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       <h3>VIX Capitulation — 20-Year Backtest Ranks &amp; Trigger</h3>
       <button class="info-toggle" type="button" data-info="info-vix">ⓘ Rules</button>
     </div>
-    <div class="info-box" id="info-vix">^VIX and ^VIX3M ranked against 20-year history (rank 1 = highest). Bullish signal requires all 3: daily low &gt; 10d SMA, close ≥ 10% above 10d SMA, close &lt; open. 21d low = lowest VIX close of last 21 trading days. Full episode tables are in Breadth &amp; ESBD.</div>
+    <div class="info-box" id="info-vix">^VIX and ^VIX3M ranked against 20-year history (rank 1 = highest). Bullish signal requires all 3: daily low &gt; 10d SMA, close ≥ 10% above 10d SMA, close &lt; open. 21d low = lowest VIX close of last 21 trading days.</div>
     <div class="cards" id="vix-cards"></div>
     <div id="vix-signal" style="margin-top:8px"></div>
     <div class="chart" id="vix-chart" style="margin-top:10px"></div>
@@ -401,7 +389,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       <h3>Top Gauge &amp; Equal-Weight Participation</h3>
       <button class="info-toggle" type="button" data-info="info-top">ⓘ Rules</button>
     </div>
-    <div class="info-box" id="info-top">Primary: QQQ closes at a new 99-day high AND $USHL &lt; 0 on the same day (SPY confirming leg uses same rule; secondary readout uses $SPXA50R &lt; 50). Missing breadth reading never carries forward. Equal-weight participation (QQQE/QQQ, RSP/SPY) is display-only corroboration with no signal rule.</div>
+    <div class="info-box" id="info-top">Primary: QQQ closes at a new 99-day high AND $USHL &lt; 0 on the same day (SPY confirming leg uses same rule; secondary readout uses $SPXA50R &lt; 50). Equal-weight participation (QQQE/QQQ, RSP/SPY) is display-only corroboration with no signal rule.</div>
     <div id="top-hero"></div>
     <div class="tblwrap" style="margin-bottom:10px"><table id="top-participation"></table></div>
     <div class="chart" id="part-chart"></div>
@@ -418,7 +406,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       <h3>Hindenburg Omen — Canonical Miekka Live Gauge</h3>
       <button class="info-toggle" type="button" data-info="info-hb">ⓘ Rules</button>
     </div>
-    <div class="info-box" id="info-hb">Fires when all 4 hold same day: (1) NYSE NH and NL each ≥ 2.2% of issues traded; (2) ^NYA 50d MA rising vs 50 trading days ago; (3) McClellan Oscillator &lt; 0; (4) NH ≤ 2× NL. Second fire within 36 calendar days confirms. Warning gauge (~25% historical hit rate), not a sell signal.</div>
+    <div class="info-box" id="info-hb">Fires when all 4 hold same day: (1) NYSE NH and NL each ≥ 2.2% of issues traded; (2) ^NYA 50d MA rising vs 50 trading days ago; (3) McClellan Oscillator &lt; 0; (4) NH ≤ 2× NL. Second fire within 36 calendar days confirms.</div>
     <div id="hb-hero"></div>
     <div class="tblwrap"><table id="hb-conditions"></table></div>
     <details>
@@ -430,7 +418,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       <h3>Yield Curve (3M–10Y) — Trailing 24-Month Inversion Gauge</h3>
       <button class="info-toggle" type="button" data-info="info-yc">ⓘ Rules</button>
     </div>
-    <div class="info-box" id="info-yc">Spread = ^IRX (3M) − ^TNX (10Y) in percentage points. Inversion = spread strictly &gt; 0 (1e-9 epsilon). Conditions gauge (8/8 recessions since 1969 preceded by inversion, plus 1966 &amp; 2022–2024 non-recessions), not a timing signal.</div>
+    <div class="info-box" id="info-yc">Spread = ^IRX (3M) − ^TNX (10Y) in percentage points. Inversion = spread strictly &gt; 0 (1e-9 epsilon). Conditions gauge, not a timing signal.</div>
     <div id="yc-hero"></div>
     <div class="cards" id="yc-cards"></div>
     <div class="chart" id="yc-chart" style="margin-top:10px"></div>
@@ -465,7 +453,58 @@ HTML_TEMPLATE = r"""<!doctype html>
     <div class="cards" id="ma-glance"></div>
   </section>
 
-  <!-- 2. BREADTH & ESBD -->
+  <!-- 2. MACRO & REGIME COCKPIT -->
+  <section id="macro-regime" class="tab-sec">
+    <div class="sec-head">
+      <h2>Macro &amp; Regime Cockpit</h2>
+      <span class="badge" id="macro-asof-badge"></span>
+    </div>
+    <p class="cap">Six independent institutional regime pillars — 100% automated from Yahoo Finance &amp; public FRED CSVs. No black-box composite score.</p>
+
+    <div class="sec-head"><h3>1. Credit Spreads &amp; Systemic Stress</h3></div>
+    <div class="cards" id="macro-credit-cards"></div>
+    <div class="chart-grid" style="margin-top:10px">
+      <div class="chart" id="macro-oas-chart"></div>
+      <div class="chart" id="macro-hyg-chart"></div>
+    </div>
+
+    <div class="sec-head"><h3>2. Cross-Asset Risk-On / Risk-Off Leadership Ratios</h3></div>
+    <p class="cap">Offensive vs. defensive rotation across cycle (XLY/XLP), semis (SMH/SPY), tech vs. utilities (XLK/XLU), high-beta vs. low-vol (SPHB/SPLV), and small vs. large caps (IWM/SPY).</p>
+    <div class="tblwrap" style="margin-bottom:10px"><table id="macro-leadership-table"></table></div>
+    <div class="chart" id="macro-leadership-chart"></div>
+
+    <div class="sec-head"><h3>3. Volatility, Chop &amp; Stock–Bond Correlation</h3></div>
+    <div class="cards" id="macro-vol-cards"></div>
+    <div class="chart-grid" style="margin-top:10px">
+      <div class="chart" id="macro-hv-chart"></div>
+      <div class="chart" id="macro-corr-chart"></div>
+    </div>
+
+    <div class="sec-head"><h3>4. Macro Liquidity, Dollar &amp; Rate Velocity</h3></div>
+    <div class="cards" id="macro-liq-cards"></div>
+    <p class="cap" id="macro-liq-note" style="margin-top:6px"></p>
+    <div class="chart-grid" style="margin-top:10px">
+      <div class="chart" id="macro-fed-chart"></div>
+      <div class="chart" id="macro-dxy-chart"></div>
+    </div>
+
+    <div class="sec-head"><h3>5. Breadth Thrusts &amp; Institutional Distribution Days</h3></div>
+    <div class="cards" id="macro-thrust-cards"></div>
+    <div class="chart" id="macro-zbt-chart" style="margin-top:10px"></div>
+    <div class="chart-grid" style="margin-top:10px">
+      <div><strong style="font-size:13px">Active SPY Distribution Days (trailing 25d)</strong><div class="tblwrap" style="margin-top:4px"><table id="macro-dist-spy"></table></div></div>
+      <div><strong style="font-size:13px">Active QQQ Distribution Days (trailing 25d)</strong><div class="tblwrap" style="margin-top:4px"><table id="macro-dist-qqq"></table></div></div>
+    </div>
+    <details>
+      <summary>Recent 90% Up / 90% Down Volume Days (Lowry's, from stored DVOL%)</summary>
+      <div class="tblwrap tall" style="margin-top:10px"><table id="macro-vol90-table"></table></div>
+    </details>
+
+    <div class="sec-head"><h3>6. Structural Trend (200-Day SMA) &amp; 52-Week Drawdown</h3></div>
+    <div class="tblwrap"><table id="macro-struct-table"></table></div>
+  </section>
+
+  <!-- 3. BREADTH & ESBD -->
   <section id="breadth" class="tab-sec">
     <div class="sec-head"><h2>Market Breadth &amp; Cross-Universe Heatmap</h2></div>
     <p class="cap">Latest readings across all 4 universes colored by workbook bands. Click any row to load its time-series below.</p>
@@ -502,7 +541,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     <div class="tblwrap"><table id="vix-triggers"></table></div>
   </section>
 
-  <!-- 3. MOVING AVERAGES -->
+  <!-- 4. MOVING AVERAGES -->
   <section id="moving-averages" class="tab-sec">
     <div class="sec-head"><h2>Moving Averages — Workbook Calendar-Window SMA &amp; Same-Day EMA</h2></div>
     <p class="cap">SMA 50/20/10 use the workbook's calendar-window mean [TODAY()−N, TODAY()] (≈36/15/7 bars). EMA 50/20/8 are SMA-seeded and same-day.</p>
@@ -527,7 +566,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     </details>
   </section>
 
-  <!-- 4. EXTREME VALUES -->
+  <!-- 5. EXTREME VALUES -->
   <section id="extremes" class="tab-sec">
     <div class="sec-head"><h2>Extreme Values &amp; Historical Range Gauges</h2></div>
     <p class="cap">Hand-maintained min/max table from the workbook. Bright bar = latest reading; subtle tick = 1 week ago (shows direction). Click any row to inspect its chart.</p>
@@ -535,7 +574,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     <div class="tblwrap"><table id="extremes-table"></table></div>
   </section>
 
-  <!-- 5. HISTORICAL LAB -->
+  <!-- 6. HISTORICAL LAB -->
   <section id="historical" class="tab-sec">
     <div class="sec-head">
       <h2>Historical Lab</h2>
@@ -564,12 +603,9 @@ HTML_TEMPLATE = r"""<!doctype html>
       </div>
     </div>
     <div class="chart" id="hist-chart"></div>
-    <div class="sec-head"><h3>Macro Events in Range</h3></div>
-    <div class="rowcount" id="hist-events-count"></div>
-    <div class="tblwrap tall"><table id="hist-events"></table></div>
   </section>
 
-  <!-- 6. DATA EXPLORER -->
+  <!-- 7. DATA EXPLORER -->
   <section id="explorer" class="tab-sec">
     <div class="sec-head"><h2>Data Explorer</h2></div>
     <p class="cap">Every observation in the store, filterable. Blank means no reading that day — never zero.</p>
@@ -586,24 +622,6 @@ HTML_TEMPLATE = r"""<!doctype html>
       <summary>Coverage — First / Last Reading per Indicator</summary>
       <div class="tblwrap tall" style="margin-top:10px"><table id="coverage-table"></table></div>
     </details>
-  </section>
-
-  <!-- 7. JOURNAL & EVENTS -->
-  <section id="events-notes" class="tab-sec">
-    <div class="sec-head"><h2>Market Journal, Macro Events &amp; TQQQ Log</h2></div>
-    <div class="sec-head"><h3>Thinking — Market Journal</h3></div>
-    <div class="tblwrap tall"><table id="thinking-table" class="journal"></table></div>
-    <div class="sec-head"><h3>Events — Macro Calendar</h3></div>
-    <div class="controls">
-      <label for="ev-search">Filter</label>
-      <input type="search" id="ev-search" placeholder="FOMC, CPI, PMI, NFP…" />
-    </div>
-    <div class="rowcount" id="ev-count"></div>
-    <div class="tblwrap tall"><table id="events-table"></table></div>
-    <div class="sec-head"><h3>TQQQ Position Log (2025 Sheet Only)</h3></div>
-    <p class="cap">Discretionary log seeded at 100 on 2024-12-16. No TQQQ log exists for 2026.</p>
-    <div class="chart" id="tqqq-chart"></div>
-    <div class="tblwrap tall" style="margin-top:10px"><table id="tqqq-table"></table></div>
   </section>
 
   <footer id="footer"></footer>
@@ -632,12 +650,13 @@ HTML_TEMPLATE = r"""<!doctype html>
 var DATA = JSON.parse(document.getElementById('data').textContent);
 var SYNC = JSON.parse(document.getElementById('sync-data').textContent);
 var CONTENT_SHA = "__CONTENT_SHA__";
-var META = DATA.meta, IND = DATA.indicators;
+var META = DATA.meta, IND = DATA.indicators, MACRO = DATA.macro || {};
 var PALETTE = ['#5B8DEF','#34A853','#E8B33D','#E05252','#B07FE8','#4ECDC4','#F08C4A','#9AA0A6','#7FB069','#E56399'];
 var hasPlotly = typeof Plotly !== 'undefined';
 
 function isNum(v){ return v !== null && v !== undefined && typeof v === 'number' && isFinite(v); }
 function fmt(v, nd){ if(!isNum(v)) return '—'; if(nd===undefined) nd=2; return v.toLocaleString('en-US',{minimumFractionDigits:nd, maximumFractionDigits:nd}); }
+function fmtS(v, nd, suf){ if(!isNum(v)) return '—'; return (v>=0?'+':'')+fmt(v, nd)+(suf||''); }
 function fmtSmart(v){ if(!isNum(v)) return '—'; return Number.isInteger(v) ? v.toLocaleString('en-US') : fmt(v, Math.abs(v)<1?4:2); }
 function fmtInd(code, v){
   if(!isNum(v)) return '—';
@@ -711,22 +730,19 @@ function pill(txt, color){
   return '<span class="pill" style="background:'+color+'22;color:'+color+';border:1px solid '+color+'66">'+esc(txt)+'</span>';
 }
 
-/* ---------- Header Telemetry (both dates + live age) ---------- */
+/* ---------- Header Telemetry ---------- */
 (function(){
   var now = new Date();
   var asofD = new Date(META.as_of + 'T12:00:00');
   var liveAge = Math.max(0, Math.floor((now - asofD) / 86400000));
   var diverged = META.as_of !== META.prices_as_of;
   var ageCls = liveAge >= 4 ? 'warn' : 'ok';
-  var syncHtml = '';
-  if(SYNC){
-    syncHtml = '<span class="badge '+(SYNC.ok?'ok':'err')+'">Sync: <b>'+(SYNC.ok?'PASS':'FAIL')+'</b></span>';
-  }
+  var syncHtml = SYNC ? '<span class="badge '+(SYNC.ok?'ok':'err')+'">Sync: <b>'+(SYNC.ok?'PASS':'FAIL')+'</b></span>' : '';
   el('header-badges').innerHTML =
     '<span class="badge">Breadth: <b>'+esc(META.as_of)+'</b></span>' +
     '<span class="badge '+(diverged?'warn':'')+'">Prices: <b>'+esc(META.prices_as_of)+'</b>'+(diverged?' (diverged)':'')+'</span>' +
+    '<span class="badge">Macro: <b>'+esc(MACRO.as_of||'—')+'</b></span>' +
     '<span class="badge '+ageCls+'">Age: <b>'+liveAge+'d</b></span>' +
-    '<span class="badge"><b>'+META.trading_days+'</b> sessions</span>' +
     syncHtml;
   el('notes').innerHTML = (META.notes||[]).map(function(n){ return '<li>'+esc(n)+'</li>'; }).join('');
   if(SYNC && SYNC.sources){
@@ -734,13 +750,14 @@ function pill(txt, color){
       var s = SYNC.sources[k];
       return k.toUpperCase()+': '+s.status+' ('+s.method+')';
     }).join(' · ');
-    el('sync-banner').innerHTML = '<div class="badge '+(SYNC.ok?'ok':'err')+'" style="border-radius:6px;padding:6px 10px">Last Local Sync ('+esc((SYNC.finished_at||'').slice(0,19))+'): '+esc(parts || 'No browser sources run')+'</div>';
+    el('sync-banner').innerHTML = '<div class="badge '+(SYNC.ok?'ok':'err')+'" style="border-radius:6px;padding:6px 10px">Last Sync ('+esc((SYNC.finished_at||'').slice(0,19))+'): '+esc(parts || 'No browser sources run')+'</div>';
   }
-  el('footer').textContent = 'Shiny\'s Market Monitor · Content SHA '+CONTENT_SHA+' · Built '+META.generated+' · Data '+META.first_date+' → '+META.as_of+' (Prices '+META.prices_as_of+'). Sources: Barchart, StockCharts, CNN Fear & Greed, NAAIM, AAII, IBD, Yahoo Finance, WSJ Market Diary, mcoscillator.com. No composite regime score is invented.';
+  el('footer').textContent = 'Shiny\'s Market Monitor (Macro & Regime) · Content SHA '+CONTENT_SHA+' · Built '+META.generated+' · Data '+META.first_date+' → '+META.as_of+' (Prices '+META.prices_as_of+', Macro '+(MACRO.as_of||'—')+'). Sources: Yahoo Finance, FRED, Barchart, StockCharts, CNN, NAAIM, AAII, WSJ Market Diary, mcoscillator.com. No composite regime score is invented.';
 })();
 
 /* ---------- Tab & View Mode Navigation ---------- */
 var renderedTabs = {};
+var tabOrder = ['overview','macro-regime','breadth','moving-averages','extremes','historical','explorer'];
 function resizeVisibleCharts(){
   if(!hasPlotly) return;
   document.querySelectorAll('.js-plotly-plot').forEach(function(n){
@@ -767,9 +784,7 @@ el('btn-view-mode').addEventListener('click', function(){
   this.textContent = isTab ? 'All-in-One Scroll' : 'Tabbed View';
   this.classList.toggle('on', !isTab);
   if(!isTab){
-    ['overview','breadth','moving-averages','extremes','historical','explorer','events-notes'].forEach(function(t){
-      if(!renderedTabs[t]){ renderTab(t); renderedTabs[t] = true; }
-    });
+    tabOrder.forEach(function(t){ if(!renderedTabs[t]){ renderTab(t); renderedTabs[t] = true; } });
   }
   setTimeout(resizeVisibleCharts, 60);
 });
@@ -783,9 +798,6 @@ document.querySelectorAll('.info-toggle').forEach(function(btn){
     if(target) target.classList.toggle('open');
   });
 });
-
-/* Keyboard shortcuts: 1-7 tabs, / search, Esc close drawer */
-var tabOrder = ['overview','breadth','moving-averages','extremes','historical','explorer','events-notes'];
 document.addEventListener('keydown', function(e){
   if(e.key === 'Escape'){ closeDrawer(); return; }
   if(e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
@@ -841,8 +853,7 @@ function inspectIndicator(code){
   var mx = s.y.length ? Math.max.apply(null, s.y) : null;
   var pctRank = null;
   if(isNum(lastV) && s.y.length > 1){
-    var le = s.y.filter(function(v){ return v <= lastV; }).length;
-    pctRank = (le / s.y.length) * 100;
+    pctRank = (s.y.filter(function(v){ return v <= lastV; }).length / s.y.length) * 100;
   }
   el('drawer-stats').innerHTML =
     '<div class="card"><div class="name">Latest ('+esc(lastD)+')</div><div class="val">'+fmtInd(code, lastV)+'</div>'+(bandRow?'<div class="bandline"><span class="dot" style="background:'+esc(bandRow.color)+'"></span>'+esc(bandRow.band)+'</div>':'')+'</div>' +
@@ -863,28 +874,27 @@ function inspectIndicator(code){
 
 /* ---------- Copy Morning Briefing Markdown ---------- */
 el('btn-copy-brief').addEventListener('click', function(){
-  var lines = ['# Shiny\'s Market Monitor — Briefing (' + META.as_of + ')',
-    'Prices through: ' + META.prices_as_of + ' · Content SHA: ' + CONTENT_SHA, ''];
+  var lines = ['# Shiny\'s Market Monitor — Macro Briefing (' + META.as_of + ')',
+    'Prices: ' + META.prices_as_of + ' · Macro: ' + (MACRO.as_of||'—') + ' · SHA: ' + CONTENT_SHA, ''];
   lines.push('## Prices');
   ['QQQ','SPY','IWM','VIX'].forEach(function(t){
-    var p = DATA.prices[t]; if(p) lines.push('- **'+t+'**: '+fmt(p.value,2)+' ('+(p.pct>=0?'+':'')+fmt(p.pct,2)+'%) ['+p.date+']');
+    var p = DATA.prices[t]; if(p) lines.push('- **'+t+'**: '+fmt(p.value,2)+' ('+fmtS(p.pct,2,'%')+') ['+p.date+']');
   });
+  var oas = ((MACRO.credit||{}).hy_oas)||{}, hyg = ((MACRO.credit||{}).hyg_ief)||{};
+  var vr = MACRO.vol_regime||{}, lr = MACRO.liquidity_rates||{}, th = MACRO.thrusts||{};
+  lines.push('\n## Macro & Regime');
+  lines.push('- **Credit**: HY OAS '+fmt(oas.bps,0)+' bps ('+(oas.tier||'—')+') · HYG/IEF '+fmtS(hyg.pct_vs_50d_ma,2,'%')+' vs 50d MA');
+  lines.push('- **Vol & Chop**: HV20 '+fmt(vr.hv20,1)+'% · VRP '+fmtS(vr.vrp,1)+' · 1% Days (20d): '+(vr.one_pct_days_20d!=null?vr.one_pct_days_20d:'—')+' · Corr(SPY,TLT): '+fmtS((vr.spy_tlt_corr||{}).value,2));
+  lines.push('- **Liquidity & Rates**: Fed Net Liq $'+fmt((lr.fed_liquidity||{}).net_bn,0)+'B · 10Y 20d Vel '+fmtS((lr.tnx_velocity||{}).vel_20d_bps,0,' bps')+' · DXY '+fmt((lr.dxy||{}).value,2));
+  lines.push('- **Distribution (25d)**: SPY '+((th.distribution||{}).SPY||{}).active_count+' · QQQ '+((th.distribution||{}).QQQ||{}).active_count);
+  var lead = (MACRO.leadership||{}).ratios||[];
+  if(lead.length) lines.push('- **Leadership vs 50d MA**: '+lead.map(function(r){ return r.label+' '+fmtS(r.pct_vs_50d_ma,1,'%'); }).join(' · '));
   var BC = (DATA.bcc||{}).latest;
-  if(BC && isNum(BC.bcc)) lines.push('\n## Core Gauges\n- **BCC**: '+BC.bcc+' ('+BC.interpretation+') [SMA '+BC.sma+', NHNL '+BC.nhnl+', DBE '+BC.dbe+']');
+  if(BC && isNum(BC.bcc)) lines.push('\n## Core Gauges\n- **BCC**: '+BC.bcc+'/7 ('+BC.interpretation+')');
   var TL = (DATA.top||{}).latest;
-  if(TL) lines.push('- **Top Gauge**: '+(TL.firing?'FIRING':'SILENT')+' ('+fmt(TL.days_since_last_fire,0)+'d since last fire)');
-  var HL = (DATA.hindenburg||{}).latest;
-  if(HL) lines.push('- **Hindenburg Omen**: '+HL.status+' ('+HL.fires_in_window+' fires / 36d)');
+  if(TL) lines.push('- **Top Gauge**: '+(TL.firing?'FIRING':'SILENT')+' ('+fmt(TL.days_since_last_fire,0)+'d)');
   var YL = (DATA.yield_curve||{}).latest;
-  if(YL) lines.push('- **Yield Curve (3M-10Y)**: '+YL.status+' (spread '+fmt(YL.spread,2)+'pp)');
-  var VL = (DATA.vix||{}).latest;
-  if(VL) lines.push('- **VIX Capitulation**: '+(VL.signal.triggered?'TRIGGERED':'not triggered')+' (VIX '+fmt(VL.close,2)+', top '+fmt(VL.top_pct.vix_close,1)+'%)');
-  var BL = (DATA.bpnya||{}).latest;
-  if(BL) lines.push('- **$BPNYA**: '+fmt(BL.close,2)+' ('+String(BL.state||'').toUpperCase()+')');
-  var EL = (DATA.esbd||{}).latest;
-  if(EL) lines.push('- **ESBD**: '+fmt(EL.value,2)+'% (Fixed: '+EL.fixed+', Stat: '+EL.statistical+')');
-  var ML = (DATA.mcc||{}).latest;
-  if(ML) lines.push('- **McClellan**: OSC '+fmt(ML.mcc_osc,2)+' · SUMM '+fmt(ML.summ,2)+' · DVOL% '+fmt(ML.dvol_pct,2)+'%');
+  if(YL) lines.push('- **Yield Curve (3M-10Y)**: '+YL.status+' ('+fmt(YL.spread,2)+'pp)');
   var md = lines.join('\n');
   if(navigator.clipboard){
     navigator.clipboard.writeText(md).then(function(){
@@ -893,7 +903,7 @@ el('btn-copy-brief').addEventListener('click', function(){
   }
 });
 
-/* ---------- Helper: Make any table sortable ---------- */
+/* ---------- Table Sorter ---------- */
 function makeSortable(tableEl){
   var ths = tableEl.querySelectorAll('th.sort');
   ths.forEach(function(th){
@@ -918,26 +928,29 @@ function makeSortable(tableEl){
 }
 
 /* ================================================================
-   TAB RENDERERS (Lazy-rendered on first visit)
+   TAB RENDERERS
    ================================================================ */
 function renderTab(id){
   if(id==='overview') renderOverview();
+  else if(id==='macro-regime') renderMacroTab();
   else if(id==='breadth') renderBreadthTab();
   else if(id==='moving-averages') renderMATab();
   else if(id==='extremes') renderExtremesTab();
   else if(id==='historical') renderHistoricalTab();
   else if(id==='explorer') renderExplorerTab();
-  else if(id==='events-notes') renderEventsTab();
 }
 
 /* ---------- 1. OVERVIEW / COMMAND CENTER ---------- */
 function renderOverview(){
-  // Alerts strip (facts only — no composite score)
   var alerts = [];
-  var covLast = {}; (DATA.coverage||[]).forEach(function(r){ covLast[r.code]=r.last; });
   var BC = (DATA.bcc||{}).latest, TL = (DATA.top||{}).latest, HL = (DATA.hindenburg||{}).latest;
   var VL = (DATA.vix||{}).latest, BL = (DATA.bpnya||{}).latest, EL = (DATA.esbd||{}).latest;
   var YL = (DATA.yield_curve||{}).latest, ML = (DATA.mcc||{}).latest;
+  var mCred = MACRO.credit||{}, mOas = mCred.hy_oas||{}, mHyg = mCred.hyg_ief||{};
+  var mVol = MACRO.vol_regime||{}, mLiq = MACRO.liquidity_rates||{}, mThr = MACRO.thrusts||{};
+  var mZbt = mThr.zbt||{}, mV90 = mThr.volume_90pct||{}, mDist = mThr.distribution||{};
+  var mSpyD = mDist.SPY||{}, mQqqD = mDist.QQQ||{};
+  var mStruct = {}; (MACRO.structural||[]).forEach(function(r){ mStruct[r.ticker]=r; });
 
   if(TL && TL.firing) alerts.push(pill('TOP GAUGE FIRING', '#E05252'));
   if(HL && HL.status !== 'INACTIVE') alerts.push(pill('HINDENBURG: '+HL.status, HL.status==='CONFIRMED'?'#E05252':'#E8B33D'));
@@ -946,14 +959,24 @@ function renderOverview(){
   if(EL && EL.fixed && EL.fixed !== 'No signal') alerts.push(pill('ESBD: '+EL.fixed, '#E8B33D'));
   if(nahlInfo && nahlInfo.crossedUp) alerts.push(pill('$NAHL CROSSED ABOVE 9d WMA', '#34A853'));
   if(nahlInfo && nahlInfo.crossedDown) alerts.push(pill('$NAHL CROSSED BELOW 9d WMA', '#E05252'));
-  var extBands = (DATA.band_status||[]).filter(function(r){ return /extreme/i.test(r.band); });
-  extBands.forEach(function(r){ alerts.push(pill(r.label+': '+r.band+' ('+fmtInd(r.code,r.value)+')', r.color)); });
-  var nearExt = (DATA.extremes||[]).filter(function(e){ return isNum(e.position_pct)&&(e.position_pct<=10||e.position_pct>=90)&&!META.discontinued[e.code]; });
-  nearExt.forEach(function(e){ alerts.push(pill('Range extreme: '+e.label+' @ '+fmt(e.position_pct,0)+'%', '#E8B33D')); });
-  el('alerts-strip').innerHTML = '<span class="alabel">Active Highlights</span>' +
-    (alerts.length ? alerts.join('') : '<span style="color:var(--muted)">No extreme bands or active trigger alerts on '+esc(META.as_of)+'.</span>');
+  if(mZbt.triggered) alerts.push(pill('ZBT TRIGGERED', '#34A853'));
+  else if(mZbt.armed) alerts.push(pill('ZBT ARMED (<40%)', '#E8B33D'));
+  if(isNum(mSpyD.active_count) && mSpyD.active_count >= 5) alerts.push(pill('SPY HEAVY DIST ('+mSpyD.active_count+'d)', '#E05252'));
+  if(isNum(mQqqD.active_count) && mQqqD.active_count >= 5) alerts.push(pill('QQQ HEAVY DIST ('+mQqqD.active_count+'d)', '#E05252'));
+  if(isNum(mOas.bps) && mOas.bps >= 450) alerts.push(pill('HY OAS '+fmt(mOas.bps,0)+' bps', mOas.bps>=600?'#E05252':'#E8B33D'));
+  if(isNum(mVol.one_pct_days_20d) && mVol.one_pct_days_20d >= 5) alerts.push(pill('CHOPPY VOL: '+mVol.one_pct_days_20d+' × 1% DAYS (20d)', '#E8B33D'));
+  var tnxVel = (mLiq.tnx_velocity||{}).vel_20d_bps;
+  if(isNum(tnxVel) && Math.abs(tnxVel) >= 40) alerts.push(pill('10Y VELOCITY '+fmtS(tnxVel,0,' bps'), '#E8B33D'));
 
-  // Price cards with 20d sparklines
+  (DATA.band_status||[]).filter(function(r){ return /extreme/i.test(r.band); }).forEach(function(r){
+    alerts.push(pill(r.label+': '+r.band+' ('+fmtInd(r.code,r.value)+')', r.color));
+  });
+  (DATA.extremes||[]).filter(function(e){ return isNum(e.position_pct)&&(e.position_pct<=10||e.position_pct>=90)&&!META.discontinued[e.code]; }).forEach(function(e){
+    alerts.push(pill('Range extreme: '+e.label+' @ '+fmt(e.position_pct,0)+'%', '#E8B33D'));
+  });
+  el('alerts-strip').innerHTML = '<span class="alabel">Active Highlights</span>' +
+    (alerts.length ? alerts.join('') : '<span style="color:var(--muted)">No extreme bands or active regime alerts on '+esc(META.as_of)+'.</span>');
+
   el('price-cards').innerHTML = ['QQQ','SPY','IWM','VIX'].map(function(t){
     var p = DATA.prices[t]; if(!p) return '';
     var cls = p.pct > 0 ? 'up' : (p.pct < 0 ? 'down' : '');
@@ -961,11 +984,10 @@ function renderOverview(){
     var sp = (t==='VIX') ? tailHistory('vix_close', 20) : tailMA(t, 20);
     return '<div class="card click" data-inspect="'+(t.toLowerCase()+'_close')+'"><div class="card-top"><div><div class="name">'+t+'</div>' +
       '<div class="val">'+fmt(p.value,2)+'</div></div>'+sparkSVG(sp, null, 82, 26)+'</div>' +
-      '<div class="delta '+cls+'">'+arrow+' '+(p.pct>=0?'+':'')+fmt(p.pct,2)+'% on the day</div>' +
+      '<div class="delta '+cls+'">'+arrow+' '+fmtS(p.pct,2,'%')+' on the day</div>' +
       '<div class="lastd">'+esc(p.date)+'</div></div>';
   }).join('');
 
-  // 4-column Signal Matrix (pure display grouping, zero invented score)
   var maSummary = ['QQQ','SPY','IWM'].map(function(t){
     var st = (DATA.ma[t]||{}).status || [];
     var ab = st.filter(function(x){ return x.vs_price==='above'; }).length;
@@ -978,39 +1000,45 @@ function renderOverview(){
   var darkGrn = (DATA.band_status||[]).filter(function(r){ return /extreme low|extreme fear/i.test(r.band); }).length;
   var vMet = VL && VL.signal ? [VL.signal.cond_low_above_sma, VL.signal.cond_close_10pct_above_sma, VL.signal.cond_close_below_open].filter(Boolean).length : 0;
   var ycCol = YL ? (YL.status==='INVERTED NOW'?'#E05252':(YL.status==='INVERTED WITHIN 24 MONTHS'?'#E8B33D':'#34A853')) : '#9AA0A6';
+  var oasCol = isNum(mOas.bps) ? (mOas.bps<350?'#34A853':(mOas.bps<600?'#E8B33D':'#E05252')) : '#9AA0A6';
+  var spySt = mStruct.SPY || {};
+  var leadRatios = (MACRO.leadership||{}).ratios || [];
+  var leadAbove = leadRatios.filter(function(r){ return r.above_50d_ma === true; }).length;
 
   el('cockpit-grid').innerHTML =
     '<div class="cockpit-col"><div class="ctitle"><span>Trend &amp; Structure</span><span>BCC · MAs</span></div>' +
       '<div class="sig-row"><span class="k">Bear Catcher (BCC)</span><span class="v" style="color:'+bccCol+'">'+(BC&&isNum(BC.bcc)?BC.bcc+' / 7':'—')+'</span></div>' +
       (BC&&isNum(BC.bcc)?'<div class="sig-row"><span class="k">BCC Bits</span><span class="bit-pills"><span class="bit '+(BC.sma?'on':'off')+'">SMA '+BC.sma+'</span><span class="bit '+(BC.nhnl?'on':'off')+'">NHNL '+BC.nhnl+'</span><span class="bit '+(BC.dbe?'on':'off')+'">DBE '+BC.dbe+'</span></span></div>':'') +
       '<div class="sig-row"><span class="k">Price &gt; MAs</span><span>'+maSummary+'</span></div>' +
-      '<div class="sig-row"><span class="k">$NAHL vs WMA9</span><span class="v" style="color:'+(nahlInfo&&nahlInfo.bullish?'#34A853':'#E05252')+'">'+(nahlInfo?(nahlInfo.bullish?'BULLISH':'BEARISH')+' ('+fmt(nahlInfo.close,0)+')':'—')+'</span></div>' +
+      '<div class="sig-row"><span class="k">SPY vs 200d / 52w DD</span><span class="v">'+fmtS(spySt.pct_vs_sma200,1,'%')+' · '+fmtS(spySt.dd_52w_pct,1,'%')+'</span></div>' +
+      '<div class="sig-row"><span class="k">Leadership &gt; 50d MA</span><span class="v">'+leadAbove+' / '+leadRatios.length+' ratios</span></div>' +
     '</div>' +
 
-    '<div class="cockpit-col"><div class="ctitle"><span>Top &amp; Exhaustion</span><span>Warnings</span></div>' +
+    '<div class="cockpit-col"><div class="ctitle"><span>Top &amp; Distribution</span><span>Warnings</span></div>' +
       '<div class="sig-row"><span class="k">Top Gauge (QQQ)</span><span class="v" style="color:'+(TL&&TL.firing?'#E05252':'#34A853')+'">'+(TL?(TL.firing?'FIRING':'SILENT')+' ('+fmt(TL.days_since_last_fire,0)+'d)':'—')+'</span></div>' +
       '<div class="sig-row"><span class="k">Hindenburg Omen</span><span class="v" style="color:'+(HL?(HL.status==='CONFIRMED'?'#E05252':(HL.status==='UNCONFIRMED'?'#E8B33D':'#34A853')):'#9AA0A6')+'">'+(HL?esc(HL.status):'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">QQQE/QQQ vs 99d Hi</span><span class="v">'+(PL&&PL.qqq?fmt(PL.qqq.pct_below_99d_high,2)+'%':'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">RSP/SPY vs 99d Hi</span><span class="v">'+(PL&&PL.rsp?fmt(PL.rsp.pct_below_99d_high,2)+'%':'—')+'</span></div>' +
+      '<div class="sig-row"><span class="k">Dist. Days (SPY / QQQ)</span><span class="v" style="color:'+((mSpyD.active_count>=5||mQqqD.active_count>=5)?'#E05252':'var(--text)')+'">'+fmt(mSpyD.active_count,0)+' · '+fmt(mQqqD.active_count,0)+' (25d)</span></div>' +
+      '<div class="sig-row"><span class="k">QQQE · RSP vs 99d Hi</span><span class="v">'+(PL&&PL.qqq?fmt(PL.qqq.pct_below_99d_high,1)+'%':'—')+' · '+(PL&&PL.rsp?fmt(PL.rsp.pct_below_99d_high,1)+'%':'—')+'</span></div>' +
       '<div class="sig-row"><span class="k">Extreme High Bands</span><span class="v" style="color:'+(darkRed?'#E05252':'var(--muted)')+'">'+darkRed+' of 30</span></div>' +
     '</div>' +
 
-    '<div class="cockpit-col"><div class="ctitle"><span>Bottom &amp; Capitulation</span><span>Vol · Breadth</span></div>' +
+    '<div class="cockpit-col"><div class="ctitle"><span>Bottom &amp; Thrusts</span><span>Vol · Breadth</span></div>' +
       '<div class="sig-row"><span class="k">VIX Signal</span><span class="v" style="color:'+(VL&&VL.signal.triggered?'#34A853':'var(--muted)')+'">'+(VL?(VL.signal.triggered?'TRIGGERED':'OFF')+' ('+vMet+'/3)':'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">VIX / VIX3M</span><span class="v">'+(VL?fmt(VL.ratio,3)+' (top '+fmt(VL.top_pct.ratio,0)+'%)':'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">$BPNYA Signal</span><span class="v" style="color:'+(BL?(BL.state==='bullish'?'#34A853':(BL.state==='armed'?'#E8B33D':'var(--muted)')):'var(--muted)')+'">'+(BL?esc(BL.state).toUpperCase()+' ('+fmt(BL.close,2)+')':'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">ESBD (Fixed)</span><span class="v">'+(EL?fmt(EL.value,2)+'% · '+esc(EL.fixed):'—')+'</span></div>' +
+      '<div class="sig-row"><span class="k">$BPNYA · ESBD</span><span class="v">'+(BL?esc(BL.state).toUpperCase():'—')+' · '+(EL?fmt(EL.value,1)+'%':'—')+'</span></div>' +
+      '<div class="sig-row"><span class="k">ZBT EMA(10)</span><span class="v">'+fmt(mZbt.ema10_pct,1)+'%'+(mZbt.armed?' (ARMED)':'')+'</span></div>' +
+      '<div class="sig-row"><span class="k">90% Up / Dn Vol (20d)</span><span class="v">'+(mV90.up_90_last_20d||0)+' Up · '+(mV90.down_90_last_20d||0)+' Dn</span></div>' +
       '<div class="sig-row"><span class="k">Extreme Low Bands</span><span class="v" style="color:'+(darkGrn?'#34A853':'var(--muted)')+'">'+darkGrn+' of 30</span></div>' +
     '</div>' +
 
-    '<div class="cockpit-col"><div class="ctitle"><span>Macro &amp; Internals</span><span>Conditions</span></div>' +
-      '<div class="sig-row"><span class="k">Yield Curve 3M–10Y</span><span class="v" style="color:'+ycCol+'">'+(YL?fmt(YL.spread,2)+'pp':'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">24m Status</span><span class="v" style="font-size:11.5px;color:'+ycCol+'">'+(YL?esc(YL.status):'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">McC OSC / DVOL%</span><span class="v">'+(ML?fmt(ML.mcc_osc,1)+' · '+fmt(ML.dvol_pct,1)+'%':'—')+'</span></div>' +
-      '<div class="sig-row"><span class="k">McC SUMM</span><span class="v">'+(ML?fmt(ML.summ,1):'—')+'</span></div>' +
+    '<div class="cockpit-col"><div class="ctitle"><span>Macro &amp; Credit</span><span><a href="#" onclick="window.__switchTab(\'macro-regime\');return false">Open →</a></span></div>' +
+      '<div class="sig-row"><span class="k">HY OAS · HYG/IEF 50d</span><span class="v" style="color:'+oasCol+'">'+fmt(mOas.bps,0)+' bp · '+fmtS(mHyg.pct_vs_50d_ma,1,'%')+'</span></div>' +
+      '<div class="sig-row"><span class="k">3M–10Y · 10Y 20d Vel</span><span class="v" style="color:'+ycCol+'">'+(YL?fmt(YL.spread,2)+'pp':'—')+' · '+fmtS(tnxVel,0,'bp')+'</span></div>' +
+      '<div class="sig-row"><span class="k">HV20 · 1% Days (20d)</span><span class="v">'+fmt(mVol.hv20,1)+'% · '+fmt(mVol.one_pct_days_20d,0)+'d</span></div>' +
+      '<div class="sig-row"><span class="k">Corr(SPY, TLT) 60d</span><span class="v">'+fmtS((mVol.spy_tlt_corr||{}).value,2)+'</span></div>' +
+      '<div class="sig-row"><span class="k">Fed Net Liq · DXY</span><span class="v">$'+fmt((mLiq.fed_liquidity||{}).net_bn,0)+'B · '+fmt((mLiq.dxy||{}).value,1)+'</span></div>' +
     '</div>';
 
-  // Sentiment cards with sparklines + click to inspect
+  // Sentiment cards
   var sentimentList = DATA.sentiment.slice();
   if(nahlInfo && !sentimentList.some(function(s){ return s.code==='nahl'; })){
     sentimentList.push({code:'nahl', label:'$NAHL', value:nahlInfo.close, band:(nahlInfo.bullish?'BULLISH vs WMA9':'BEARISH vs WMA9'), color:(nahlInfo.bullish?'#34A853':'#E05252'), last_date:nahlInfo.date});
@@ -1024,23 +1052,23 @@ function renderOverview(){
       '<div class="lastd">last '+esc(s.last_date||'—')+'</div></div>';
   }).join('');
 
-  // McClellan cards + Dual-Panel OSC & SUMM chart
+  // McClellan
   var MCC = DATA.mcc || null;
   if(MCC && MCC.latest && isNum(MCC.latest.dvol_pct)){
     el('mcc-cards').innerHTML =
       '<div class="card"><div class="name">DVOL% (NYSE)</div><div class="val">'+fmt(ML.dvol_pct,2)+'%</div><div class="detail">Up '+fmt(ML.up_volume,0)+' · Down '+fmt(ML.down_volume,0)+' (000s)</div><div class="lastd">'+esc(ML.date)+'</div></div>' +
       '<div class="card"><div class="name">McC OSC</div><div class="val '+(ML.mcc_osc>=0?'up':'down')+'">'+fmt(ML.mcc_osc,2)+'</div><div class="lastd">as published</div></div>' +
       '<div class="card"><div class="name">PRIOR McC OSC</div><div class="val">'+fmt(ML.prior_mcc_osc,2)+'</div><div class="lastd">prior session</div></div>' +
-      '<div class="card"><div class="name">McC OSC Change</div><div class="val '+(ML.change>=0?'up':'down')+'">'+(ML.change>=0?'+':'')+fmt(ML.change,2)+'</div><div class="lastd">today minus prior</div></div>';
+      '<div class="card"><div class="name">McC OSC Change</div><div class="val '+(ML.change>=0?'up':'down')+'">'+fmtS(ML.change,2)+'</div><div class="lastd">today minus prior</div></div>';
     el('mcc-summ-cards').innerHTML =
       '<div class="card"><div class="name">SUMM Index</div><div class="val '+(ML.summ>=0?'up':'down')+'">'+fmt(ML.summ,2)+'</div><div class="lastd">running sum · '+esc(ML.date)+'</div></div>' +
       '<div class="card"><div class="name">PRIOR SUMM</div><div class="val">'+fmt(ML.prior_summ,2)+'</div><div class="lastd">prior session</div></div>' +
-      '<div class="card"><div class="name">SUMM Change</div><div class="val '+(ML.summ_change>=0?'up':'down')+'">'+(ML.summ_change>=0?'+':'')+fmt(ML.summ_change,2)+'</div><div class="lastd">equals today\'s McC OSC</div></div>';
+      '<div class="card"><div class="name">SUMM Change</div><div class="val '+(ML.summ_change>=0?'up':'down')+'">'+fmtS(ML.summ_change,2)+'</div><div class="lastd">equals today\'s McC OSC</div></div>';
     renderMccChart();
   }
   el('mcc-spy-ov').addEventListener('change', renderMccChart);
 
-  // $NAHL chart + tables
+  // $NAHL
   if(nahlInfo){
     var nx = nahlDates.slice(), nClose = nx.map(function(d){ return nahlInfo.hist[d]; });
     var ntraces = [
@@ -1058,7 +1086,7 @@ function renderOverview(){
         var sig = !isNum(w)?'building ('+(i+1)+'/9)':(c>w?'BULLISH':'BEARISH');
         var col = !isNum(w)?'#E8B33D':(c>w?'#34A853':'#E05252');
         return '<tr><td class="date">'+esc(d)+'</td><td class="num">'+fmt(c,0)+'</td><td class="num">'+(isNum(w)?fmt(w,2):'—')+'</td>' +
-          '<td class="num">'+(isNum(w)?(c-w>=0?'+':'')+fmt(c-w,2):'—')+'</td><td>'+pill(sig,col)+'</td></tr>';
+          '<td class="num">'+(isNum(w)?fmtS(c-w,2):'—')+'</td><td>'+pill(sig,col)+'</td></tr>';
       }).join(''));
     el('nahl-extremes').innerHTML = tableHTML([{t:'Saved Bottom'},{t:'Value',c:'num'},{t:'Distance',c:'num'},{t:''}],
       nahlInfo.dists.map(function(d){
@@ -1067,19 +1095,18 @@ function renderOverview(){
       }).join(''));
   }
 
-  // VIX cards + signal + trailing VIX vs 10d SMA chart
+  // VIX
   if(VL && isNum(VL.close)){
     var VR = VL.ranks||{}, VT = VL.top_pct||{};
     function vcell(name, val, rk, tp, sub){
       return '<div class="card"><div class="name">'+esc(name)+'</div><div class="val">'+val+'</div>' +
         '<div class="detail">rank '+fmt(rk,0)+' · top '+fmt(tp,1)+'%</div>'+(sub?'<div class="lastd">'+esc(sub)+'</div>':'')+'</div>';
     }
-    function ptxt(v){ return (v>=0?'+':'')+fmt(v,1)+'%'; }
     el('vix-cards').innerHTML =
       vcell('VIX Close', fmt(VL.close,2), VR.vix_close, VT.vix_close, VL.date) +
       vcell('10d SMA', fmt(VL.sma10,2), VR.sma10, VT.sma10, '10d simple mean') +
-      vcell('% vs 10d SMA', ptxt(VL.pct_vs_sma), VR.pct_vs_sma, VT.pct_vs_sma, '≥ +10% to arm') +
-      vcell('% vs 21d Low', ptxt(VL.pct_vs_21d_low), VR.pct_vs_21d_low, VT.pct_vs_21d_low, 'lowest close / 21d') +
+      vcell('% vs 10d SMA', fmtS(VL.pct_vs_sma,1,'%'), VR.pct_vs_sma, VT.pct_vs_sma, '≥ +10% to arm') +
+      vcell('% vs 21d Low', fmtS(VL.pct_vs_21d_low,1,'%'), VR.pct_vs_21d_low, VT.pct_vs_21d_low, 'lowest close / 21d') +
       vcell('VIX3M Close', fmt(VL.vix3m,2), VR.vix3m, VT.vix3m, '3-month vol') +
       vcell('VIX / VIX3M', fmt(VL.ratio,3), VR.ratio, VT.ratio, '> 1.0 = backwardation');
     var VS = VL.signal||{};
@@ -1090,7 +1117,6 @@ function renderOverview(){
       '<span style="font-family:var(--mono);font-size:12.5px;color:var(--muted)">'+conds.map(function(c){
         return esc(c[0])+' <b style="color:'+(c[1]?'#34A853':'#E05252')+'">'+(c[1]?'✓':'✗')+'</b>';
       }).join(' · ')+'</span></div>';
-    // Plot VIX close + 10d SMA + +10% band from history
     var vs = seriesFrom(DATA.history||{}, 'vix_close');
     var sma10 = vs.y.map(function(_,i){ if(i<9) return null; var s=0; for(var k=0;k<10;k++) s+=vs.y[i-k]; return s/10; });
     var band10 = sma10.map(function(v){ return isNum(v)?v*1.1:null; });
@@ -1101,7 +1127,7 @@ function renderOverview(){
     ], plotLayout('^VIX Close vs 10-Day SMA & +10% Capitulation Band', 'VIX', 320));
   }
 
-  // $BPNYA cards + chart
+  // $BPNYA
   if(BL && isNum(BL.close)){
     var bs = String(BL.state||'neutral').toUpperCase();
     var bc = bs==='BULLISH'?'#34A853':(bs==='ARMED'?'#E8B33D':'#9AA0A6');
@@ -1112,15 +1138,14 @@ function renderOverview(){
       '<div class="card"><div class="name">Trigger (Low × 1.06)</div><div class="val">'+fmt(BL.trigger,2)+'</div><div class="lastd">'+(isNum(BL.pct_above_low)?fmt(BL.pct_above_low,1)+'% above low':'set when armed')+'</div></div>';
     var bp = seriesFrom(DATA.history||{}, 'bpnya');
     if(bp.x.length){
-      var bpt = [{x:bp.x, y:bp.y, mode:'lines+markers', name:'$BPNYA', line:{color:'#5B8DEF', width:2}, marker:{size:6}}];
       var bpl = plotLayout('$BPNYA Stored Closes (Arming Zone < 31)', '%', 270);
       bpl.shapes = [{type:'line', x0:bp.x[0], x1:bp.x[bp.x.length-1], y0:31, y1:31, line:{color:'#E8B33D', dash:'dash', width:1.3}}];
       if(isNum(BL.trigger)) bpl.shapes.push({type:'line', x0:bp.x[0], x1:bp.x[bp.x.length-1], y0:BL.trigger, y1:BL.trigger, line:{color:'#34A853', dash:'dot', width:1.3}});
-      draw('bpnya-chart', bpt, bpl);
+      draw('bpnya-chart', [{x:bp.x, y:bp.y, mode:'lines+markers', name:'$BPNYA', line:{color:'#5B8DEF', width:2}, marker:{size:6}}], bpl);
     } else { el('bpnya-chart').style.display='none'; }
   }
 
-  // Bear Catcher (BCC)
+  // BCC
   if(BC && isNum(BC.bcc)){
     el('bcc-hero').innerHTML = '<div class="hero"><div class="hstate" style="color:'+bccCol+';font-size:48px">'+BC.bcc+'</div>' +
       '<div><div class="hinterp">'+esc(BC.interpretation)+'</div><div class="hsub">As of '+esc(BC.date)+'</div>' +
@@ -1146,7 +1171,7 @@ function renderOverview(){
       }).join(''));
   }
 
-  // Top Gauge + Equal-Weight Participation Chart
+  // Top Gauge + Participation
   if(TL){
     var tc = TL.firing ? '#E05252' : '#34A853';
     var tSpy = (DATA.top.spy||{}).latest;
@@ -1165,8 +1190,7 @@ function renderOverview(){
       function prow(name, leg){
         if(!leg) return '';
         var b = isNum(leg.pct_below_99d_high)?(leg.pct_below_99d_high===0?'0.00% (at 99d high)':fmt(leg.pct_below_99d_high,2)+'%'):'—';
-        var m = isNum(leg.pct_vs_50d_ma)?(leg.pct_vs_50d_ma>=0?'+':'')+fmt(leg.pct_vs_50d_ma,2)+'%':'—';
-        return '<tr><td><b>'+name+'</b></td><td class="num">'+fmt(leg.value,4)+'</td><td class="num">'+b+'</td><td class="num">'+m+'</td></tr>';
+        return '<tr><td><b>'+name+'</b></td><td class="num">'+fmt(leg.value,4)+'</td><td class="num">'+b+'</td><td class="num">'+fmtS(leg.pct_vs_50d_ma,2,'%')+'</td></tr>';
       }
       el('top-participation').innerHTML = tableHTML([{t:'Equal-Weight Ratio ('+PL.date+')'},{t:'Latest',c:'num'},{t:'% Below 99d High',c:'num'},{t:'% vs 50d MA',c:'num'}],
         prow('QQQE / QQQ', PL.qqq)+prow('RSP / SPY', PL.rsp));
@@ -1180,7 +1204,7 @@ function renderOverview(){
     }
   }
 
-  // Hindenburg Omen
+  // Hindenburg
   if(HL){
     var hc = HL.conditions||{}, hcol = HL.status==='CONFIRMED'?'#E05252':(HL.status==='UNCONFIRMED'?'#E8B33D':'#34A853');
     el('hb-hero').innerHTML = '<div class="hero"><div class="hstate" style="color:'+hcol+'">'+esc(HL.status)+'</div>' +
@@ -1205,8 +1229,8 @@ function renderOverview(){
     el('yc-cards').innerHTML =
       '<div class="card"><div class="name">^IRX (3M)</div><div class="val">'+fmt(YL.irx,3)+'%</div></div>' +
       '<div class="card"><div class="name">^TNX (10Y)</div><div class="val">'+fmt(YL.tnx,3)+'%</div></div>' +
-      '<div class="card"><div class="name">Spread (3M − 10Y)</div><div class="val" style="color:'+ycCol+'">'+(YL.spread>=0?'+':'')+fmt(YL.spread,2)+'pp</div></div>' +
-      '<div class="card"><div class="name">Deepest (24m)</div><div class="val">'+(isNum(YL.max_spread_in_window)?(YL.max_spread_in_window>=0?'+':'')+fmt(YL.max_spread_in_window,3)+'pp':'—')+'</div></div>';
+      '<div class="card"><div class="name">Spread (3M − 10Y)</div><div class="val" style="color:'+ycCol+'">'+fmtS(YL.spread,2,'pp')+'</div></div>' +
+      '<div class="card"><div class="name">Deepest (24m)</div><div class="val">'+fmtS(YL.max_spread_in_window,3,'pp')+'</div></div>';
     var ycr = DATA.yield_curve.recent||[];
     if(ycr.length){
       var yl = plotLayout('3M–10Y Spread — Trailing 10 Years (inversion > 0)', 'pp', 310);
@@ -1219,7 +1243,7 @@ function renderOverview(){
       }).join(''));
   }
 
-  // ESBD overview card
+  // ESBD
   if(EL && isNum(EL.value)){
     var S = (DATA.esbd||{}).statistical||{};
     el('esbd-overview').innerHTML =
@@ -1228,7 +1252,7 @@ function renderOverview(){
       '<div class="card"><div class="name">Statistical Signal</div><div class="val" style="font-size:19px">'+esc(EL.statistical)+'</div><div class="lastd">'+(S.building_history?S.n+' of 30 days stored':'mean '+fmt(S.mean,2)+'% · SD '+fmt(S.sd,2))+'</div></div>';
   }
 
-  // Interactive Signal Bands table
+  // Signal Bands table
   var bandFilter = 'all';
   function renderBandTable(){
     var q = (el('band-search').value||'').trim().toLowerCase();
@@ -1261,17 +1285,15 @@ function renderOverview(){
   });
   renderBandTable();
 
-  // Moving averages glance cards
   el('ma-glance').innerHTML = ['QQQ','SPY','IWM'].map(function(t){
     var m = DATA.ma[t], ds = Object.keys(m.series).sort(), cl = m.series[ds[ds.length-1]].close;
     var rows = m.status.map(function(s){
       var up = s.vs_price === 'above';
-      return '<div class="sig-row"><span class="k">'+esc(s.average)+'</span><span class="v '+(up?'up':'down')+'">'+fmt(s.value,2)+' ('+(s.distance_pct>=0?'+':'')+fmt(s.distance_pct,1)+'%)</span></div>';
+      return '<div class="sig-row"><span class="k">'+esc(s.average)+'</span><span class="v '+(up?'up':'down')+'">'+fmt(s.value,2)+' ('+fmtS(s.distance_pct,1,'%')+')</span></div>';
     }).join('');
     return '<div class="card"><div class="name">'+t+' — Close '+fmt(cl,2)+'</div><div style="margin-top:6px">'+rows+'</div></div>';
   }).join('');
 
-  // Wire card click-to-inspect
   document.querySelectorAll('#overview .card.click').forEach(function(c){
     c.addEventListener('click', function(){ inspectIndicator(c.getAttribute('data-inspect')); });
   });
@@ -1304,11 +1326,162 @@ function renderMccChart(){
   draw('mcc-chart', traces, lay);
 }
 
-/* ---------- 2. BREADTH & ESBD TAB ---------- */
+/* ---------- 2. MACRO & REGIME TAB ---------- */
+function renderMacroTab(){
+  el('macro-asof-badge').innerHTML = 'Macro As-Of: <b>'+esc(MACRO.as_of||'No reading')+'</b>';
+
+  // 1. Credit Stress
+  var cred = MACRO.credit||{}, oas = cred.hy_oas||{}, hyg = cred.hyg_ief||{}, lqd = cred.lqd_ief||{};
+  var oasCol = isNum(oas.bps)?(oas.bps<350?'#34A853':(oas.bps<600?'#E8B33D':'#E05252')):'#9AA0A6';
+  el('macro-credit-cards').innerHTML =
+    '<div class="card"><div class="name">US High-Yield OAS (FRED)</div><div class="val" style="color:'+oasCol+'">'+fmt(oas.bps,0)+' bps</div><div class="detail">20d: '+fmtS(oas.change_20d_bps,0,' bps')+' · 5y pct: '+fmt(oas.pct_rank_5y,0)+'%</div><div class="lastd">'+esc(oas.tier||'No reading')+' · '+esc(oas.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">HYG / IEF (High-Yield Credit)</div><div class="val">'+fmt(hyg.value,4)+'</div><div class="delta '+(hyg.above_50d_ma?'up':'down')+'">'+fmtS(hyg.pct_vs_50d_ma,2,'%')+' vs 50d MA</div><div class="lastd">20d '+fmtS(hyg.pct_20d,2,'%')+' · '+esc(hyg.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">LQD / IEF (IG Credit)</div><div class="val">'+fmt(lqd.value,4)+'</div><div class="delta '+(lqd.above_50d_ma?'up':'down')+'">'+fmtS(lqd.pct_vs_50d_ma,2,'%')+' vs 50d MA</div><div class="lastd">20d '+fmtS(lqd.pct_20d,2,'%')+' · '+esc(lqd.date||'—')+'</div></div>';
+
+  if((oas.history||[]).length){
+    var oh = oas.history;
+    var olay = plotLayout('ICE BofA US High-Yield OAS (FRED BAMLH0A0HYM2)', 'bps', 330);
+    olay.shapes = [
+      {type:'line',x0:oh[0].date,x1:oh[oh.length-1].date,y0:350,y1:350,line:{color:'#34A853',dash:'dash',width:1}},
+      {type:'line',x0:oh[0].date,x1:oh[oh.length-1].date,y0:450,y1:450,line:{color:'#E8B33D',dash:'dash',width:1}},
+      {type:'line',x0:oh[0].date,x1:oh[oh.length-1].date,y0:600,y1:600,line:{color:'#E05252',dash:'dash',width:1}}
+    ];
+    draw('macro-oas-chart', [{x:oh.map(function(r){return r.date;}), y:oh.map(function(r){return r.bps;}), mode:'lines', name:'HY OAS (bps)', line:{color:'#E05252',width:1.8}, fill:'tozeroy', fillcolor:'rgba(224,82,82,.08)'}], olay);
+  }
+  if((hyg.history||[]).length){
+    var hh = hyg.history;
+    draw('macro-hyg-chart', [
+      {x:hh.map(function(r){return r.date;}), y:hh.map(function(r){return r.value;}), mode:'lines', name:'HYG / IEF', line:{color:'#5B8DEF',width:1.8}},
+      {x:hh.map(function(r){return r.date;}), y:hh.map(function(r){return r.ma50;}), mode:'lines', name:'50d MA', line:{color:'#E8B33D',dash:'dash',width:1.4}}
+    ], plotLayout('HYG / IEF High-Yield Credit Ratio vs 50-Day MA', 'Ratio', 330));
+  }
+
+  // 2. Cross-Asset Leadership Ratios
+  var ratios = (MACRO.leadership||{}).ratios || [];
+  el('macro-leadership-table').innerHTML = tableHTML(
+    [{t:'Ratio',sort:true},{t:'What It Measures'},{t:'Latest',c:'num',sort:true},{t:'20d % Chg',c:'num',sort:true},{t:'% vs 50d MA',c:'num',sort:true},{t:'% vs 99d Hi',c:'num',sort:true},{t:'Trend'}],
+    ratios.map(function(r){
+      var ab = r.above_50d_ma;
+      var tr = ab===true ? pill('▲ Above 50d MA','#34A853') : (ab===false ? pill('▼ Below 50d MA','#E05252') : pill('No reading','#9AA0A6'));
+      return '<tr><td><b>'+esc(r.label)+'</b></td><td class="desc">'+esc(r.description)+'</td><td class="num">'+fmt(r.value,4)+'</td>' +
+        '<td class="num '+(r.pct_20d>=0?'up':'down')+'">'+fmtS(r.pct_20d,2,'%')+'</td>' +
+        '<td class="num '+(r.pct_vs_50d_ma>=0?'up':'down')+'">'+fmtS(r.pct_vs_50d_ma,2,'%')+'</td>' +
+        '<td class="num">'+fmtS(r.pct_below_99d_high,2,'%')+'</td><td>'+tr+'</td></tr>';
+    }).join('') || '<tr><td colspan="7">No leadership data stored.</td></tr>');
+  makeSortable(el('macro-leadership-table'));
+
+  var lTraces = [];
+  ratios.forEach(function(r, i){
+    var h = r.history || [];
+    if(h.length >= 2 && isNum(h[0].value) && h[0].value !== 0){
+      var base = h[0].value;
+      lTraces.push({x:h.map(function(x){return x.date;}), y:h.map(function(x){return (x.value/base)*100;}),
+        mode:'lines', name:r.label, line:{color:PALETTE[i%PALETTE.length], width:1.8}});
+    }
+  });
+  if(lTraces.length){
+    var llay = plotLayout('Cross-Asset Leadership Ratios — Trailing 1 Year (Indexed to 100)', 'Index (start = 100)', 360);
+    llay.shapes = [{type:'line',x0:lTraces[0].x[0],x1:lTraces[0].x[lTraces[0].x.length-1],y0:100,y1:100,line:{color:'#687385',dash:'dot',width:1}}];
+    draw('macro-leadership-chart', lTraces, llay);
+  }
+
+  // 3. Volatility, Chop & Correlation
+  var vr = MACRO.vol_regime||{}, corr = vr.spy_tlt_corr||{}, vv = vr.vvix||{}, sk = vr.skew||{};
+  var chopCol = isNum(vr.one_pct_days_20d)?(vr.one_pct_days_20d<=2?'#34A853':(vr.one_pct_days_20d<=4?'#5B8DEF':(vr.one_pct_days_20d<=7?'#E8B33D':'#E05252'))):'#9AA0A6';
+  el('macro-vol-cards').innerHTML =
+    '<div class="card"><div class="name">SPY HV20 (Realized Vol)</div><div class="val">'+fmt(vr.hv20,1)+'%</div><div class="lastd">20d annualized · '+esc(vr.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">VRP (VIX − HV20)</div><div class="val '+(vr.vrp>=0?'up':'down')+'">'+fmtS(vr.vrp,1)+'</div><div class="lastd">implied minus realized</div></div>' +
+    '<div class="card"><div class="name">1% Days (20d Chop)</div><div class="val" style="color:'+chopCol+'">'+fmt(vr.one_pct_days_20d,0)+' / 20</div><div class="lastd">'+esc(vr.chop_tier||'—')+'</div></div>' +
+    '<div class="card"><div class="name">^VVIX (Vol-of-Vol)</div><div class="val">'+fmt(vv.value,1)+'</div><div class="lastd">20d avg '+fmt(vv.avg_20d,1)+'</div></div>' +
+    '<div class="card"><div class="name">^SKEW (Tail Risk)</div><div class="val">'+fmt(sk.value,1)+'</div><div class="lastd">20d avg '+fmt(sk.avg_20d,1)+'</div></div>' +
+    '<div class="card"><div class="name">60d Corr(SPY, TLT)</div><div class="val">'+fmtS(corr.value,2)+'</div><div class="lastd">'+esc(corr.regime||'—')+'</div></div>';
+
+  if((vr.history||[]).length){
+    var vh = vr.history;
+    draw('macro-hv-chart', [
+      {x:vh.map(function(r){return r.date;}), y:vh.map(function(r){return r.vix;}), mode:'lines', name:'^VIX (Implied)', line:{color:'#E05252',width:1.7}},
+      {x:vh.map(function(r){return r.date;}), y:vh.map(function(r){return r.hv20;}), mode:'lines', name:'SPY HV20 (Realized)', line:{color:'#5B8DEF',width:1.7}}
+    ], plotLayout('Implied (^VIX) vs 20-Day Realized Vol (SPY HV20)', 'Annualized Vol %', 320));
+  }
+  if((corr.history||[]).length){
+    var ch = corr.history;
+    var clay = plotLayout('60-Day Rolling Stock–Bond Correlation (SPY vs TLT)', 'Correlation', 320);
+    clay.shapes = [
+      {type:'line',x0:ch[0].date,x1:ch[ch.length-1].date,y0:0.15,y1:0.15,line:{color:'#E05252',dash:'dash',width:1}},
+      {type:'line',x0:ch[0].date,x1:ch[ch.length-1].date,y0:-0.15,y1:-0.15,line:{color:'#34A853',dash:'dash',width:1}},
+      {type:'line',x0:ch[0].date,x1:ch[ch.length-1].date,y0:0,y1:0,line:{color:'#687385',width:1}}
+    ];
+    draw('macro-corr-chart', [{x:ch.map(function(r){return r.date;}), y:ch.map(function(r){return r.corr;}), mode:'lines', name:'60d Corr', line:{color:'#B07FE8',width:1.8}}], clay);
+  }
+
+  // 4. Liquidity, Dollar & Rates
+  var lr = MACRO.liquidity_rates||{}, fl = lr.fed_liquidity||{}, tv = lr.tnx_velocity||{}, dxy = lr.dxy||{}, mv = lr.move||{};
+  el('macro-liq-cards').innerHTML =
+    '<div class="card"><div class="name">Fed Net Liquidity</div><div class="val">$'+fmt(fl.net_bn,0)+'B</div><div class="detail">4w '+fmtS(fl.change_4w_bn,0,'B')+' · 13w '+fmtS(fl.change_13w_bn,0,'B')+'</div><div class="lastd">'+esc(fl.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">10Y Yield 20d Velocity</div><div class="val">'+fmtS(tv.vel_20d_bps,1,' bps')+'</div><div class="detail">^TNX '+fmt(tv.yield_pct,3)+'%</div><div class="lastd">'+esc(tv.flag||'—')+'</div></div>' +
+    '<div class="card"><div class="name">US Dollar Index (DXY)</div><div class="val">'+fmt(dxy.value,2)+'</div><div class="detail">20d '+fmtS(dxy.pct_20d,2,'%')+' · vs 50d '+fmtS(dxy.pct_vs_50d_ma,2,'%')+'</div><div class="lastd">'+esc(dxy.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">Bond Vol (^MOVE)</div><div class="val">'+fmt(mv.value,1)+'</div><div class="detail">20d '+fmtS(mv.change_20d,1)+'</div><div class="lastd">'+esc(mv.tier||'—')+'</div></div>';
+  if(isNum(fl.walcl_bn)){
+    el('macro-liq-note').textContent = 'Fed Net Liquidity = WALCL ($'+fmt(fl.walcl_bn,1)+'B) − TGA ($'+fmt(fl.tga_bn,1)+'B) − ON RRP ($'+fmt(fl.rrp_bn,1)+'B) = $'+fmt(fl.net_bn,1)+'B (FRED weekly Wednesday dates).';
+  }
+  if((fl.history||[]).length){
+    var fh = fl.history;
+    draw('macro-fed-chart', [{x:fh.map(function(r){return r.date;}), y:fh.map(function(r){return r.net_bn;}), mode:'lines', name:'Fed Net Liquidity ($B)', line:{color:'#34A853',width:1.8}, fill:'tozeroy', fillcolor:'rgba(52,168,83,.08)'}], plotLayout('Fed Net Liquidity (WALCL − TGA − RRP, $ Billions)', '$ Billions', 320));
+  }
+  if((dxy.history||[]).length){
+    var dh = dxy.history;
+    draw('macro-dxy-chart', [
+      {x:dh.map(function(r){return r.date;}), y:dh.map(function(r){return r.value;}), mode:'lines', name:'DXY', line:{color:'#5B8DEF',width:1.8}},
+      {x:dh.map(function(r){return r.date;}), y:dh.map(function(r){return r.ma50;}), mode:'lines', name:'50d MA', line:{color:'#E8B33D',dash:'dash',width:1.4}}
+    ], plotLayout('US Dollar Index (DXY) vs 50-Day MA', 'DXY', 320));
+  }
+
+  // 5. Breadth Thrusts & Distribution Days
+  var th = MACRO.thrusts||{}, zbt = th.zbt||{}, v90 = th.volume_90pct||{}, dist = th.distribution||{};
+  var dSpy = dist.SPY||{}, dQqq = dist.QQQ||{};
+  el('macro-thrust-cards').innerHTML =
+    '<div class="card"><div class="name">Zweig Breadth Thrust EMA(10)</div><div class="val">'+fmt(zbt.ema10_pct,1)+'%</div><div class="lastd">'+(zbt.triggered?'TRIGGERED!':(zbt.armed?'ARMED since '+esc(zbt.armed_since):'Not armed'))+' · '+esc(zbt.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">90% Volume Days (20d)</div><div class="val" style="font-size:19px">'+(v90.up_90_last_20d||0)+' Up · '+(v90.down_90_last_20d||0)+' Dn</div><div class="lastd">Latest DVOL% '+fmt(v90.latest_dvol_pct,1)+'%</div></div>' +
+    '<div class="card"><div class="name">SPY Dist. Days (25d)</div><div class="val" style="color:'+(dSpy.active_count>=5?'#E05252':(dSpy.active_count>=3?'#E8B33D':'#34A853'))+'">'+fmt(dSpy.active_count,0)+'</div><div class="lastd">'+esc(dSpy.status||'—')+'</div></div>' +
+    '<div class="card"><div class="name">QQQ Dist. Days (25d)</div><div class="val" style="color:'+(dQqq.active_count>=5?'#E05252':(dQqq.active_count>=3?'#E8B33D':'#34A853'))+'">'+fmt(dQqq.active_count,0)+'</div><div class="lastd">'+esc(dQqq.status||'—')+'</div></div>';
+
+  if((zbt.history||[]).length){
+    var zh = zbt.history;
+    var zlay = plotLayout('Zweig Breadth Thrust — 10-Day EMA of NYSE Adv / (Adv + Dec)', '%', 290);
+    zlay.shapes = [
+      {type:'line',x0:zh[0].date,x1:zh[zh.length-1].date,y0:61.5,y1:61.5,line:{color:'#34A853',dash:'dash',width:1.2}},
+      {type:'line',x0:zh[0].date,x1:zh[zh.length-1].date,y0:40.0,y1:40.0,line:{color:'#E8B33D',dash:'dash',width:1.2}}
+    ];
+    draw('macro-zbt-chart', [{x:zh.map(function(r){return r.date;}), y:zh.map(function(r){return r.ema10_pct;}), mode:'lines', name:'ZBT 10d EMA %', line:{color:'#5B8DEF',width:1.8}}], zlay);
+  }
+  function distRows(arr){
+    if(!arr || !arr.length) return '<tr><td colspan="5">No active distribution days.</td></tr>';
+    return arr.map(function(r){
+      return '<tr><td class="date">'+esc(r.date)+'</td><td class="num">$'+fmt(r.close,2)+'</td><td class="num down">'+fmtS(r.pct,2,'%')+'</td><td class="num">+'+fmt(r.vol_chg_pct,1)+'%</td><td class="num">'+r.sessions_ago+'d</td></tr>';
+    }).join('');
+  }
+  el('macro-dist-spy').innerHTML = tableHTML([{t:'Date'},{t:'Close',c:'num'},{t:'Drop',c:'num'},{t:'Vol Chg',c:'num'},{t:'Age',c:'num'}], distRows(dSpy.active_days));
+  el('macro-dist-qqq').innerHTML = tableHTML([{t:'Date'},{t:'Close',c:'num'},{t:'Drop',c:'num'},{t:'Vol Chg',c:'num'},{t:'Age',c:'num'}], distRows(dQqq.active_days));
+  el('macro-vol90-table').innerHTML = tableHTML([{t:'Date'},{t:'Type'},{t:'DVOL%',c:'num'}],
+    (v90.events||[]).slice().reverse().map(function(e){
+      var col = e.type.indexOf('Up')!==-1 ? '#34A853' : '#E05252';
+      return '<tr><td class="date">'+esc(e.date)+'</td><td>'+pill(e.type,col)+'</td><td class="num">'+fmt(e.dvol_pct,2)+'%</td></tr>';
+    }).join('') || '<tr><td colspan="3">No 90% volume days in stored history.</td></tr>');
+
+  // 6. Structural Trend & Drawdown
+  el('macro-struct-table').innerHTML = tableHTML(
+    [{t:'Ticker'},{t:'Date'},{t:'Close',c:'num'},{t:'200d SMA',c:'num'},{t:'% vs 200d SMA',c:'num'},{t:'52w High',c:'num'},{t:'52w Drawdown',c:'num'},{t:'Days Since Hi',c:'num'}],
+    (MACRO.structural||[]).map(function(r){
+      return '<tr><td><b>'+esc(r.ticker)+'</b></td><td class="date">'+esc(r.date||'—')+'</td><td class="num">$'+fmt(r.close,2)+'</td><td class="num">$'+fmt(r.sma200,2)+'</td>' +
+        '<td class="num '+(r.pct_vs_sma200>=0?'up':'down')+'">'+fmtS(r.pct_vs_sma200,2,'%')+'</td><td class="num">$'+fmt(r.high_52w,2)+'</td>' +
+        '<td class="num '+(r.dd_52w_pct>-5?'':'down')+'">'+fmtS(r.dd_52w_pct,2,'%')+'</td><td class="num">'+fmt(r.days_since_52w_high,0)+'</td></tr>';
+    }).join(''));
+}
+
+/* ---------- 3. BREADTH & ESBD TAB ---------- */
 function renderBreadthTab(){
   var universes = Object.keys(DATA.breadth);
   var bandByCode = {}; (DATA.band_status||[]).forEach(function(b){ bandByCode[b.code]=b; });
-  // Cross-Universe Heatmap
   var hmRows = universes.map(function(u){
     var lat = DATA.breadth[u].latest;
     var cells = [0,1,2,3,4].map(function(idx){
@@ -1363,7 +1536,6 @@ function renderBreadthTab(){
   });
   drawUniv();
 
-  // Fixed Split-Scale Other Breadth Gauges ($USHL top, 0-100% bottom)
   var ushlS = seriesFrom(DATA.gauges, 'ushl');
   var gTraces = [{x:ushlS.x, y:ushlS.y, type:'bar', name:'$USHL (net highs-lows)', xaxis:'x', yaxis:'y',
     marker:{color:ushlS.y.map(function(v){ return v>=0?'rgba(52,168,83,.7)':'rgba(224,82,82,.7)'; })}}];
@@ -1376,7 +1548,6 @@ function renderBreadthTab(){
   gLay.yaxis2 = {domain:[0, 0.52], title:'% (0–100)', range:[0,100], gridcolor:'#1F2533'};
   draw('gauges-chart', gTraces, gLay);
 
-  // ESBD full view
   var ESBD = DATA.esbd||{};
   if(ESBD.latest && isNum(ESBD.latest.value)){
     var L = ESBD.latest, S = ESBD.statistical||{};
@@ -1408,7 +1579,6 @@ function renderBreadthTab(){
     el('esbd-stat-note').textContent = S.building_history ? 'Statistical lines stay hidden until 30 ESBD readings exist ('+S.n+' stored).' : 'Statistical window: mean '+fmt(S.mean,2)+'%, SD '+fmt(S.sd,2)+', n='+S.n+'.';
   }
 
-  // VIX 20y episodes
   var VIX = DATA.vix||{};
   var epDefs = [['vix_close','VIX Close',2],['sma10','10d SMA',2],['pct_vs_sma','% vs 10d SMA',1],['pct_vs_21d_low','% vs 21d Low',1],['vix3m','VIX3M',2],['ratio','VIX / VIX3M',2]];
   el('vix-episodes').innerHTML = epDefs.map(function(def){
@@ -1419,7 +1589,7 @@ function renderBreadthTab(){
     (VIX.triggers||[]).map(function(t){ return '<tr><td class="date">'+esc(t.first)+'</td><td class="date">'+esc(t.last)+'</td><td class="num">'+fmt(t.days,0)+'</td><td class="num">'+fmt(t.max_close,2)+'</td></tr>'; }).join(''));
 }
 
-/* ---------- 3. MOVING AVERAGES TAB ---------- */
+/* ---------- 4. MOVING AVERAGES TAB ---------- */
 function renderMATab(){
   var MA_DEFS = [['close','Close','#E8EAED',2.2,'solid'],['sma50','SMA 50','#5B8DEF',1.4,'solid'],['sma20','SMA 20','#5B8DEF',1.4,'dash'],['sma10','SMA 10','#5B8DEF',1.4,'dot'],['ema50','EMA 50','#E8B33D',1.4,'solid'],['ema20','EMA 20','#E8B33D',1.4,'dash'],['ema8','EMA 8','#E8B33D',1.4,'dot']];
   function drawMA(){
@@ -1436,7 +1606,7 @@ function renderMATab(){
     el('ma-table').innerHTML = tableHTML([{t:'Average'},{t:'Value',c:'num'},{t:'Position'},{t:'Distance %',c:'num'}],
       DATA.ma[t].status.map(function(s){
         var ab = s.vs_price==='above';
-        return '<tr><td><b>'+esc(s.average)+'</b></td><td class="num">'+fmt(s.value,2)+'</td><td class="'+(ab?'up':'down')+'">'+(ab?'▲ Price above':'▼ Price below')+'</td><td class="num">'+(s.distance_pct>=0?'+':'')+fmt(s.distance_pct,2)+'%</td></tr>';
+        return '<tr><td><b>'+esc(s.average)+'</b></td><td class="num">'+fmt(s.value,2)+'</td><td class="'+(ab?'up':'down')+'">'+(ab?'▲ Price above':'▼ Price below')+'</td><td class="num">'+fmtS(s.distance_pct,2,'%')+'</td></tr>';
       }).join(''));
     el('ma-compare').innerHTML = tableHTML([{t:'Average'},{t:'Workbook',c:'num'},{t:'Recomputed',c:'num'},{t:'Diff',c:'num'}],
       DATA.ma[t].workbook_vs_recomputed.map(function(r){
@@ -1448,7 +1618,7 @@ function renderMATab(){
   drawMA();
 }
 
-/* ---------- 4. EXTREME VALUES TAB ---------- */
+/* ---------- 5. EXTREME VALUES TAB ---------- */
 function renderExtremesTab(){
   var covLast = {}; (DATA.coverage||[]).forEach(function(r){ covLast[r.code]=r.last; });
   var near = (DATA.extremes||[]).filter(function(e){ return isNum(e.position_pct)&&(e.position_pct<=10||e.position_pct>=90)&&!META.discontinued[e.code]; });
@@ -1470,9 +1640,11 @@ function renderExtremesTab(){
   el('extremes-table').querySelectorAll('tr.row-click').forEach(function(tr){ tr.addEventListener('click', function(){ inspectIndicator(tr.getAttribute('data-inspect')); }); });
 }
 
-/* ---------- 5. HISTORICAL LAB TAB ---------- */
+/* ---------- 6. HISTORICAL LAB TAB ---------- */
 var histDates = Object.keys(DATA.history||{}).sort();
-var histCodes = Object.keys((DATA.history||{})[histDates[0]]||{}).filter(function(c){ return ['qqq_pct','spy_pct','iwm_pct','vix_pct'].indexOf(c)===-1; });
+var histCodes = Object.keys((DATA.history||{})[histDates[0]]||{}).filter(function(c){
+  return ['qqq_pct','spy_pct','iwm_pct','vix_pct'].indexOf(c)===-1 && c.indexOf('tqqq_')!==0;
+});
 var LABEL_FIX = {bull_pct_ibd:'Bulls % (IBD)', bear_pct_ibd:'Bears % (IBD)'};
 function labelOf(c){ return LABEL_FIX[c] || (IND[c]||{}).label || c; }
 
@@ -1496,8 +1668,8 @@ function renderHistoricalTab(){
       var xs=[], ys=[];
       histDates.forEach(function(d){ if(d>=from && d<=to){ var v=DATA.history[d][c]; if(isNum(v)){ xs.push(d); ys.push(v); } } });
       if(scale==='idx' && ys.length){
-        var base = ys[0] || 1;
-        ys = ys.map(function(v){ return (v / Math.abs(base)) * 100; });
+        var base = Math.abs(ys[0]) || 1;
+        ys = ys.map(function(v){ return (v / base) * 100; });
       } else if(scale==='zscore' && ys.length > 1){
         var mean = ys.reduce(function(a,b){return a+b;},0)/ys.length;
         var sd = Math.sqrt(ys.reduce(function(a,b){return a+(b-mean)*(b-mean);},0)/(ys.length-1)) || 1;
@@ -1505,19 +1677,10 @@ function renderHistoricalTab(){
       }
       return {x:xs, y:ys, mode:'lines', name:labelOf(c), line:{color:PALETTE[i%PALETTE.length], width:1.6}};
     });
-    var evs = (DATA.events||[]).filter(function(e){ return e.date>=from && e.date<=to; });
     var yLbl = scale==='idx'?'Indexed (start = 100)':(scale==='zscore'?'Z-Score (σ)':'Raw value');
-    var lay = plotLayout('Historical Comparison — '+yLbl, yLbl, 420);
-    if(hasPlotly && evs.length){
-      lay.shapes = evs.slice(0,20).map(function(e){ return {type:'line',x0:e.date,x1:e.date,yref:'paper',y0:0,y1:1,line:{color:'#4B5563',width:1,dash:'dot'}}; });
-      lay.annotations = evs.slice(0,20).map(function(e){ return {x:e.date,yref:'paper',y:1.01,yanchor:'bottom',text:String(e.text).slice(0,24),showarrow:false,font:{size:8,color:'#9AA4B2'},textangle:-90,xanchor:'left'}; });
-      lay.margin.t = 105;
-    }
+    var lay = plotLayout('Historical Comparison — '+yLbl, yLbl, 440);
     if(codes.length) draw('hist-chart', traces, lay);
     else el('hist-chart').innerHTML = '<div class="chartfail">Select at least one indicator above.</div>';
-    el('hist-events-count').textContent = evs.length+' macro events in range'+(evs.length>20?' (first 20 marked)':'');
-    el('hist-events').innerHTML = tableHTML([{t:'Date'},{t:'Event'}],
-      evs.map(function(e){ return '<tr><td class="date">'+esc(e.date)+'</td><td>'+esc(e.text)+'</td></tr>'; }).join('') || '<tr><td colspan="2">No events in range.</td></tr>');
   }
   hpick.addEventListener('change', drawHist);
   el('hist-scale').addEventListener('change', drawHist);
@@ -1548,16 +1711,17 @@ function renderHistoricalTab(){
   drawHist();
 }
 
-/* ---------- 6. DATA EXPLORER TAB ---------- */
+/* ---------- 7. DATA EXPLORER TAB ---------- */
 function renderExplorerTab(){
   function groupOf(c){ return (IND[c]||{}).group || 'Common'; }
-  var groups = []; (DATA.coverage||[]).forEach(function(r){ var g=groupOf(r.code); if(groups.indexOf(g)===-1) groups.push(g); });
+  var covClean = (DATA.coverage||[]).filter(function(r){ return r.code.indexOf('tqqq_')!==0; });
+  var groups = []; covClean.forEach(function(r){ var g=groupOf(r.code); if(groups.indexOf(g)===-1) groups.push(g); });
   groups.sort();
   var eg = el('exp-groups'), epick = el('exp-picker');
   eg.innerHTML = groups.map(function(g){ return '<label><input type="checkbox" value="'+esc(g)+'" checked> '+esc(g)+'</label>'; }).join('');
   function codesForGroups(){
     var gs = Array.prototype.slice.call(eg.querySelectorAll('input:checked')).map(function(i){ return i.value; });
-    return DATA.coverage.filter(function(r){ return gs.indexOf(groupOf(r.code))!==-1; }).map(function(r){ return r.code; });
+    return covClean.filter(function(r){ return gs.indexOf(groupOf(r.code))!==-1; }).map(function(r){ return r.code; });
   }
   function renderPicker(keep){
     var prev = keep ? Array.prototype.slice.call(epick.querySelectorAll('input:checked')).map(function(i){ return i.value; }) : null;
@@ -1596,35 +1760,9 @@ function renderExplorerTab(){
   });
   renderPicker(false); drawExp();
   el('coverage-table').innerHTML = tableHTML([{t:'Indicator'},{t:'Group'},{t:'First'},{t:'Last'},{t:'Readings',c:'num'}],
-    (DATA.coverage||[]).map(function(r){ return '<tr><td>'+esc(labelOf(r.code))+'</td><td>'+esc(groupOf(r.code))+'</td><td class="date">'+esc(r.first)+'</td><td class="date">'+esc(r.last)+'</td><td class="num">'+r.count+'</td></tr>'; }).join(''));
+    covClean.map(function(r){ return '<tr><td>'+esc(labelOf(r.code))+'</td><td>'+esc(groupOf(r.code))+'</td><td class="date">'+esc(r.first)+'</td><td class="date">'+esc(r.last)+'</td><td class="num">'+r.count+'</td></tr>'; }).join(''));
 }
 
-/* ---------- 7. EVENTS & NOTES TAB ---------- */
-function renderEventsTab(){
-  el('thinking-table').innerHTML = tableHTML([{t:'Date'},{t:'Journal Note'}],
-    (DATA.thinking||[]).slice().sort(function(a,b){ return a.date<b.date?1:-1; }).map(function(r){
-      return '<tr><td class="date">'+esc(r.date)+'</td><td class="text">'+esc(r.text)+'</td></tr>';
-    }).join(''));
-  var evDesc = (DATA.events||[]).slice().sort(function(a,b){ return a.date<b.date?1:-1; });
-  function drawEv(){
-    var q = (el('ev-search').value||'').trim().toLowerCase();
-    var rows = q ? evDesc.filter(function(e){ return e.text.toLowerCase().indexOf(q)!==-1; }) : evDesc;
-    el('ev-count').textContent = rows.length+' of '+evDesc.length+' events · newest first';
-    el('events-table').innerHTML = tableHTML([{t:'Date'},{t:'Event'}],
-      rows.map(function(e){ return '<tr><td class="date">'+esc(e.date)+'</td><td>'+esc(e.text)+'</td></tr>'; }).join('') || '<tr><td colspan="2">No matching events.</td></tr>');
-  }
-  el('ev-search').addEventListener('input', drawEv);
-  drawEv();
-  var tq = (DATA.tqqq||[]).slice(), hxs=[], hys=[];
-  tq.forEach(function(r){ if(isNum(r.holding)){ hxs.push(r.date); hys.push(r.holding); } });
-  draw('tqqq-chart', [{x:hxs, y:hys, mode:'lines', name:'TQQQ Holding', line:{color:'#5B8DEF', width:1.8}}], plotLayout('TQQQ Holding Over Time (2025 Sheet)', 'Shares', 290));
-  el('tqqq-table').innerHTML = tableHTML([{t:'Date'},{t:'Close',c:'num'},{t:'Action',c:'num'},{t:'Holding',c:'num'},{t:'Comment'}],
-    tq.slice().reverse().map(function(r){
-      return '<tr><td class="date">'+esc(r.date)+'</td><td class="num">'+fmt(r.close,2)+'</td><td class="num">'+(isNum(r.action)?(r.action>0?'+':'')+fmt(r.action,0):'—')+'</td><td class="num">'+(isNum(r.holding)?fmt(r.holding,0):'—')+'</td><td>'+esc(typeof r.comment==='string'?r.comment:'')+'</td></tr>';
-    }).join(''));
-}
-
-/* Initial render: Command Center only (lazy-loads other tabs on demand) */
 renderTab('overview');
 renderedTabs['overview'] = true;
 })();

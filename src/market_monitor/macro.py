@@ -1,0 +1,656 @@
+"""Holy Grail Macro & Regime engine — pure calculations + payload builder.
+
+Covers the 6 institutional regime pillars missing from equity-only breadth:
+  1. Credit Stress: HYG/IEF, LQD/IEF, FRED High-Yield OAS (BAMLH0A0HYM2)
+  2. Cross-Asset Leadership: XLY/XLP, SMH/SPY, XLK/XLU, SPHB/SPLV, IWM/SPY
+  3. Volatility, Chop & Correlation: SPY HV20, VIX-HV20 VRP, 20d |ret|>=1%
+     chop counter, ^VVIX, ^SKEW, 60d Stock-Bond Correlation corr(SPY, TLT)
+  4. Liquidity, Dollar & Rate Velocity: ^TNX 20d bps velocity, DXY, ^MOVE,
+     Fed Net Liquidity (WALCL/1000 - WTREGEN/1000 - RRPONTSYD, in $B)
+  5. Breadth Thrusts & Distribution: Zweig Breadth Thrust (from stored NYSE
+     Adv/Dec), Lowry 90% Up/Down Volume days (from stored DVOL%), and
+     canonical O'Neil Distribution Days (SPY & QQQ)
+  6. Structural Trend & Drawdown: QQQ/SPY/IWM % vs 200d SMA & 52-week drawdown
+
+Strict rules:
+- Pure calculations with explicit epsilons (1e-9) — never invent an overall
+  composite market score or black-box bullish/bearish verdict.
+- Missing readings stay None ("No reading"), never zero-filled or carried forward.
+"""
+from __future__ import annotations
+
+import math
+import sqlite3
+
+import numpy as np
+import pandas as pd
+
+from .calcs import ema
+
+EPS = 1e-9
+
+# Yahoo Finance macro tickers (fetched from 2024-01-01 into `macro_series`,
+# source='yfinance-macro'). Isolated from `prices` so existing replay windows
+# (Top Gauge, Participation, Yield Curve) remain untouched.
+MACRO_YF_TICKERS: dict[str, str] = {
+    "hyg": "HYG",
+    "ief": "IEF",
+    "lqd": "LQD",
+    "xly": "XLY",
+    "xlp": "XLP",
+    "smh": "SMH",
+    "xlk": "XLK",
+    "xlu": "XLU",
+    "sphb": "SPHB",
+    "splv": "SPLV",
+    "tlt": "TLT",
+    "dxy": "DX-Y.NYB",
+    "move": "^MOVE",
+    "vvix": "^VVIX",
+    "skew": "^SKEW",
+    "spy_m": "SPY",
+    "qqq_m": "QQQ",
+    "iwm_m": "IWM",
+}
+
+# Tickers whose daily Volume is also stored for O'Neil Distribution Days.
+MACRO_VOLUME_SERIES: dict[str, str] = {
+    "spy_vol": "SPY",
+    "qqq_vol": "QQQ",
+}
+
+# Public FRED CSV endpoints (no API key required; source='fred-csv').
+# Units verified live:
+#   BAMLH0A0HYM2: percentage points (e.g. 3.55 = 355 bps)
+#   WALCL:        millions of USD (weekly Wednesday)
+#   WTREGEN:      millions of USD (weekly Wednesday)
+#   RRPONTSYD:    billions of USD (daily)
+MACRO_FRED_SERIES: dict[str, str] = {
+    "hy_oas": "BAMLH0A0HYM2",
+    "fed_walcl": "WALCL",
+    "fed_tga": "WTREGEN",
+    "fed_rrp": "RRPONTSYD",
+}
+
+LEADERSHIP_PAIRS: list[tuple[str, str, str, str, str]] = [
+    ("xly_xlp", "XLY / XLP", "xly", "xlp", "Consumer Discretionary vs Staples (economic cycle)"),
+    ("smh_spy", "SMH / SPY", "smh", "spy_m", "Semiconductors vs S&P 500 (growth leadership)"),
+    ("xlk_xlu", "XLK / XLU", "xlk", "xlu", "Technology vs Utilities (offensive vs defensive)"),
+    ("sphb_splv", "SPHB / SPLV", "sphb", "splv", "High Beta vs Low Volatility (risk appetite)"),
+    ("iwm_spy", "IWM / SPY", "iwm_m", "spy_m", "Small Caps vs Large Caps (domestic breadth)"),
+]
+
+
+def _f(v, nd: int | None = None) -> float | None:
+    if v is None or pd.isna(v):
+        return None
+    fv = float(v)
+    if math.isnan(fv) or math.isinf(fv):
+        return None
+    return round(fv, nd) if nd is not None else fv
+
+
+def load_macro_frame(conn: sqlite3.Connection) -> pd.DataFrame:
+    """Pivot `macro_series` into DatetimeIndex x series DataFrame."""
+    try:
+        df = pd.read_sql("SELECT date, series, value FROM macro_series", conn)
+    except Exception:
+        return pd.DataFrame()
+    if df.empty:
+        return pd.DataFrame()
+    piv = df.pivot(index="date", columns="series", values="value")
+    piv.index = pd.to_datetime(piv.index)
+    return piv.sort_index()
+
+
+def _col(df: pd.DataFrame, name: str) -> pd.Series:
+    if df.empty or name not in df.columns:
+        return pd.Series(dtype=float)
+    return df[name].dropna().sort_index()
+
+
+# ------------------------------------------------------------ 1. Ratios
+def ratio_metrics(num: pd.Series, den: pd.Series,
+                  ma_window: int = 50, high_window: int = 99,
+                  roc_window: int = 20) -> dict:
+    """Compute ratio num/den on overlapping dates + 20d RoC, % vs 50d MA, % vs 99d high."""
+    if num.empty or den.empty:
+        return {
+            "date": None, "value": None, "pct_20d": None,
+            "pct_vs_50d_ma": None, "pct_below_99d_high": None,
+            "above_50d_ma": None, "history": [],
+        }
+    common = num.index.intersection(den.index)
+    if len(common) == 0:
+        return {
+            "date": None, "value": None, "pct_20d": None,
+            "pct_vs_50d_ma": None, "pct_below_99d_high": None,
+            "above_50d_ma": None, "history": [],
+        }
+    n_s = num.loc[common].astype(float)
+    d_s = den.loc[common].astype(float)
+    valid = (d_s > EPS) & n_s.notna() & d_s.notna()
+    r = (n_s[valid] / d_s[valid]).sort_index()
+    if r.empty:
+        return {
+            "date": None, "value": None, "pct_20d": None,
+            "pct_vs_50d_ma": None, "pct_below_99d_high": None,
+            "above_50d_ma": None, "history": [],
+        }
+
+    ma50 = r.rolling(ma_window, min_periods=ma_window).mean()
+    hi99 = r.rolling(high_window, min_periods=high_window).max()
+    last_val = float(r.iloc[-1])
+    last_ma = None if pd.isna(ma50.iloc[-1]) else float(ma50.iloc[-1])
+    last_hi = None if pd.isna(hi99.iloc[-1]) else float(hi99.iloc[-1])
+    pct_20d = (
+        None if len(r) <= roc_window
+        else (last_val / float(r.iloc[-1 - roc_window]) - 1.0) * 100.0
+    )
+    pct_vs_ma = None if last_ma is None else (last_val / last_ma - 1.0) * 100.0
+    pct_below_hi = None if last_hi is None else (last_val / last_hi - 1.0) * 100.0
+    above_ma = None if last_ma is None else bool(last_val > last_ma + EPS)
+
+    # Trailing 260 trading sessions for charts
+    tail_idx = r.index[-260:]
+    hist = [
+        {
+            "date": str(d.date()),
+            "value": _f(r.loc[d], 4),
+            "ma50": _f(ma50.loc[d], 4),
+        }
+        for d in tail_idx
+    ]
+    return {
+        "date": str(r.index[-1].date()),
+        "value": _f(last_val, 4),
+        "pct_20d": _f(pct_20d, 2),
+        "pct_vs_50d_ma": _f(pct_vs_ma, 2),
+        "pct_below_99d_high": _f(pct_below_hi, 2),
+        "above_50d_ma": above_ma,
+        "history": hist,
+    }
+
+
+# ------------------------------------------------------------ 2. Credit
+def credit_tier(oas_bps: float | None) -> str:
+    if oas_bps is None:
+        return "No reading"
+    if oas_bps < 350.0:
+        return "Benign (< 350 bps)"
+    if oas_bps < 450.0:
+        return "Normal (350–450 bps)"
+    if oas_bps < 600.0:
+        return "Elevated (450–600 bps)"
+    return "Stress (≥ 600 bps)"
+
+
+def credit_stress_summary(macro_df: pd.DataFrame) -> dict:
+    hyg_ief = ratio_metrics(_col(macro_df, "hyg"), _col(macro_df, "ief"))
+    lqd_ief = ratio_metrics(_col(macro_df, "lqd"), _col(macro_df, "ief"))
+    oas_pp = _col(macro_df, "hy_oas")
+    if oas_pp.empty:
+        oas_block = {
+            "date": None, "bps": None, "change_20d_bps": None,
+            "pct_rank_5y": None, "tier": "No reading", "history": [],
+        }
+    else:
+        oas_bps = oas_pp * 100.0
+        last_bps = float(oas_bps.iloc[-1])
+        chg_20 = None if len(oas_bps) <= 20 else float(oas_bps.iloc[-1] - oas_bps.iloc[-21])
+        # Trailing 5 calendar years percentile rank
+        cutoff = oas_bps.index[-1] - pd.Timedelta(days=365 * 5)
+        w5 = oas_bps.loc[oas_bps.index >= cutoff]
+        pct_rank = float((w5 <= last_bps).mean() * 100.0) if len(w5) else None
+        tail = oas_bps.tail(520)
+        oas_block = {
+            "date": str(oas_bps.index[-1].date()),
+            "bps": _f(last_bps, 0),
+            "change_20d_bps": _f(chg_20, 0),
+            "pct_rank_5y": _f(pct_rank, 1),
+            "tier": credit_tier(last_bps),
+            "history": [{"date": str(d.date()), "bps": _f(v, 0)} for d, v in tail.items()],
+        }
+    return {"hyg_ief": hyg_ief, "lqd_ief": lqd_ief, "hy_oas": oas_block}
+
+
+# ------------------------------------------------------------ 3. Leadership
+def leadership_summary(macro_df: pd.DataFrame) -> dict:
+    ratios = []
+    for key, label, num_k, den_k, desc in LEADERSHIP_PAIRS:
+        m = ratio_metrics(_col(macro_df, num_k), _col(macro_df, den_k))
+        ratios.append({
+            "key": key,
+            "label": label,
+            "description": desc,
+            **m,
+        })
+    return {"ratios": ratios}
+
+
+# ----------------------------------------------------- 4. Vol, Chop & Corr
+def chop_tier(days_1pct: int | None) -> str:
+    if days_1pct is None:
+        return "No reading"
+    if days_1pct <= 2:
+        return "Quiet Trend (0–2)"
+    if days_1pct <= 4:
+        return "Normal / Active (3–4)"
+    if days_1pct <= 7:
+        return "Choppy / Unstable (5–7)"
+    return "High-Stress Vol (8+)"
+
+
+def corr_regime(corr: float | None) -> str:
+    if corr is None:
+        return "No reading"
+    if corr < -0.15:
+        return "Growth / Hedge (corr < −0.15)"
+    if corr > 0.15:
+        return "Inflation / Rate-Shock (corr > +0.15)"
+    return "Transitional (−0.15 to +0.15)"
+
+
+def vol_chop_correlation_summary(macro_df: pd.DataFrame,
+                                 vix_series: pd.Series) -> dict:
+    spy = _col(macro_df, "spy_m")
+    tlt = _col(macro_df, "tlt")
+    vvix = _col(macro_df, "vvix")
+    skew = _col(macro_df, "skew")
+
+    # 20d realized volatility (annualized simple returns, ddof=1) & 1% move count
+    hv20_val = None
+    vrp_val = None
+    chop_20d = None
+    hv_date = None
+    hv_hist = []
+    if len(spy) >= 21:
+        ret = spy.pct_change().dropna()
+        hv20_s = ret.rolling(20, min_periods=20).std(ddof=1) * math.sqrt(252.0) * 100.0
+        chop_s = (ret.abs() >= 0.01 - EPS).astype(int).rolling(20, min_periods=20).sum()
+        hv20_clean = hv20_s.dropna()
+        if len(hv20_clean):
+            hv_date = str(hv20_clean.index[-1].date())
+            hv20_val = float(hv20_clean.iloc[-1])
+            chop_20d = int(chop_s.loc[hv20_clean.index[-1]])
+            if not vix_series.empty:
+                v_clean = vix_series.dropna().sort_index()
+                if hv20_clean.index[-1] in v_clean.index:
+                    vrp_val = float(v_clean.loc[hv20_clean.index[-1]] - hv20_val)
+            tail = hv20_clean.tail(260)
+            for d in tail.index:
+                v_pt = (
+                    float(vix_series.loc[d])
+                    if (not vix_series.empty and d in vix_series.index and pd.notna(vix_series.loc[d]))
+                    else None
+                )
+                hv_hist.append({
+                    "date": str(d.date()),
+                    "hv20": _f(tail.loc[d], 2),
+                    "vix": _f(v_pt, 2),
+                    "chop_20d": int(chop_s.loc[d]) if pd.notna(chop_s.loc[d]) else None,
+                })
+
+    # 60d rolling stock-bond correlation corr(SPY ret, TLT ret)
+    corr_val = None
+    corr_date = None
+    corr_hist = []
+    if len(spy) >= 61 and len(tlt) >= 61:
+        common = spy.index.intersection(tlt.index)
+        if len(common) >= 61:
+            r_spy = spy.loc[common].pct_change().dropna()
+            r_tlt = tlt.loc[common].pct_change().dropna()
+            c60 = r_spy.rolling(60, min_periods=60).corr(r_tlt).dropna()
+            if len(c60):
+                corr_date = str(c60.index[-1].date())
+                corr_val = float(c60.iloc[-1])
+                tail = c60.tail(260)
+                corr_hist = [{"date": str(d.date()), "corr": _f(v, 3)} for d, v in tail.items()]
+
+    def _simple_metric(s: pd.Series) -> dict:
+        if s.empty:
+            return {"date": None, "value": None, "avg_20d": None, "change_20d": None}
+        avg20 = float(s.tail(20).mean()) if len(s) >= 20 else None
+        chg20 = float(s.iloc[-1] - s.iloc[-21]) if len(s) > 20 else None
+        return {
+            "date": str(s.index[-1].date()),
+            "value": _f(s.iloc[-1], 2),
+            "avg_20d": _f(avg20, 2),
+            "change_20d": _f(chg20, 2),
+        }
+
+    return {
+        "date": hv_date,
+        "hv20": _f(hv20_val, 2),
+        "vrp": _f(vrp_val, 2),
+        "one_pct_days_20d": chop_20d,
+        "chop_tier": chop_tier(chop_20d),
+        "vvix": _simple_metric(vvix),
+        "skew": _simple_metric(skew),
+        "spy_tlt_corr": {
+            "date": corr_date,
+            "value": _f(corr_val, 3),
+            "regime": corr_regime(corr_val),
+            "history": corr_hist,
+        },
+        "history": hv_hist,
+    }
+
+
+# ---------------------------------------------- 5. Liquidity, Dollar & Rates
+def liquidity_rates_summary(macro_df: pd.DataFrame,
+                            tnx_series: pd.Series) -> dict:
+    # 10Y Treasury Yield 20-day velocity in bps
+    tnx = tnx_series.dropna().sort_index() if not tnx_series.empty else pd.Series(dtype=float)
+    if len(tnx) >= 21:
+        vel = (tnx - tnx.shift(20)) * 100.0
+        vel_clean = vel.dropna()
+        tnx_block = {
+            "date": str(tnx.index[-1].date()),
+            "yield_pct": _f(tnx.iloc[-1], 3),
+            "vel_20d_bps": _f(vel_clean.iloc[-1], 1),
+            "flag": (
+                "Rapid Spike (≥ +40 bps)" if vel_clean.iloc[-1] >= 40.0 - EPS
+                else ("Sharp Drop (≤ −40 bps)" if vel_clean.iloc[-1] <= -40.0 + EPS
+                      else "Stable (±40 bps)")
+            ),
+            "history": [
+                {"date": str(d.date()), "yield_pct": _f(tnx.loc[d], 3), "vel_20d_bps": _f(v, 1)}
+                for d, v in vel_clean.tail(260).items()
+            ],
+        }
+    else:
+        tnx_block = {"date": None, "yield_pct": None, "vel_20d_bps": None, "flag": "No reading", "history": []}
+
+    # US Dollar Index (DXY)
+    dxy = _col(macro_df, "dxy")
+    if not dxy.empty:
+        ma50 = dxy.rolling(50, min_periods=50).mean()
+        pct20 = None if len(dxy) <= 20 else (float(dxy.iloc[-1]) / float(dxy.iloc[-21]) - 1.0) * 100.0
+        pct_ma = None if pd.isna(ma50.iloc[-1]) else (float(dxy.iloc[-1]) / float(ma50.iloc[-1]) - 1.0) * 100.0
+        dxy_block = {
+            "date": str(dxy.index[-1].date()),
+            "value": _f(dxy.iloc[-1], 2),
+            "pct_20d": _f(pct20, 2),
+            "pct_vs_50d_ma": _f(pct_ma, 2),
+            "history": [
+                {"date": str(d.date()), "value": _f(dxy.loc[d], 2), "ma50": _f(ma50.loc[d], 2)}
+                for d in dxy.index[-260:]
+            ],
+        }
+    else:
+        dxy_block = {"date": None, "value": None, "pct_20d": None, "pct_vs_50d_ma": None, "history": []}
+
+    # Bond Vol (^MOVE)
+    move = _col(macro_df, "move")
+    if not move.empty:
+        chg20 = None if len(move) <= 20 else float(move.iloc[-1] - move.iloc[-21])
+        move_block = {
+            "date": str(move.index[-1].date()),
+            "value": _f(move.iloc[-1], 2),
+            "change_20d": _f(chg20, 2),
+            "tier": (
+                "Stress (≥ 120)" if float(move.iloc[-1]) >= 120.0 - EPS
+                else ("Elevated (100–120)" if float(move.iloc[-1]) >= 100.0 - EPS else "Normal (< 100)")
+            ),
+            "history": [{"date": str(d.date()), "value": _f(v, 2)} for d, v in move.tail(260).items()],
+        }
+    else:
+        move_block = {"date": None, "value": None, "change_20d": None, "tier": "No reading", "history": []}
+
+    # Fed Net Liquidity ($B) = WALCL/1000 - WTREGEN/1000 - RRPONTSYD (weekly dates)
+    walcl = _col(macro_df, "fed_walcl")
+    tga = _col(macro_df, "fed_tga")
+    rrp = _col(macro_df, "fed_rrp")
+    common_w = walcl.index.intersection(tga.index)
+    liq_rows = []
+    for d in common_w:
+        # Match RRP on exact date or latest prior business day within 3 calendar days
+        rrp_sub = rrp.loc[(rrp.index <= d) & (rrp.index >= d - pd.Timedelta(days=3))]
+        if rrp_sub.empty:
+            continue
+        w_bn = float(walcl.loc[d]) / 1000.0
+        t_bn = float(tga.loc[d]) / 1000.0
+        r_bn = float(rrp_sub.iloc[-1])
+        net_bn = w_bn - t_bn - r_bn
+        liq_rows.append((d, net_bn, w_bn, t_bn, r_bn))
+
+    if liq_rows:
+        ldf = pd.DataFrame(liq_rows, columns=["date", "net_bn", "walcl_bn", "tga_bn", "rrp_bn"]).set_index("date")
+        last_r = ldf.iloc[-1]
+        chg_4w = None if len(ldf) <= 4 else float(last_r["net_bn"] - ldf.iloc[-5]["net_bn"])
+        chg_13w = None if len(ldf) <= 13 else float(last_r["net_bn"] - ldf.iloc[-14]["net_bn"])
+        liq_block = {
+            "date": str(ldf.index[-1].date()),
+            "net_bn": _f(last_r["net_bn"], 1),
+            "walcl_bn": _f(last_r["walcl_bn"], 1),
+            "tga_bn": _f(last_r["tga_bn"], 1),
+            "rrp_bn": _f(last_r["rrp_bn"], 1),
+            "change_4w_bn": _f(chg_4w, 1),
+            "change_13w_bn": _f(chg_13w, 1),
+            "history": [
+                {"date": str(d.date()), "net_bn": _f(r["net_bn"], 1)}
+                for d, r in ldf.tail(160).iterrows()
+            ],
+        }
+    else:
+        liq_block = {
+            "date": None, "net_bn": None, "walcl_bn": None, "tga_bn": None,
+            "rrp_bn": None, "change_4w_bn": None, "change_13w_bn": None, "history": [],
+        }
+
+    return {"tnx_velocity": tnx_block, "dxy": dxy_block, "move": move_block, "fed_liquidity": liq_block}
+
+
+# ------------------------------------ 6. Breadth Thrusts & Distribution Days
+def zweig_breadth_thrust(adv: pd.Series, dec: pd.Series,
+                         period: int = 10, arm_below: float = 0.40,
+                         trigger_above: float = 0.615, window: int = 10) -> dict:
+    """Canonical Zweig Breadth Thrust (ZBT) from NYSE Advances & Declines."""
+    if adv.empty or dec.empty:
+        return {
+            "date": None, "ratio_pct": None, "ema10_pct": None,
+            "armed": False, "armed_since": None, "triggered": False,
+            "fires": [], "history": [],
+        }
+    common = adv.index.intersection(dec.index)
+    a = adv.loc[common].astype(float)
+    d = dec.loc[common].astype(float)
+    tot = a + d
+    valid = (tot > EPS) & a.notna() & d.notna()
+    ratio = (a[valid] / tot[valid]).sort_index()
+    if len(ratio) < period:
+        return {
+            "date": str(ratio.index[-1].date()) if len(ratio) else None,
+            "ratio_pct": _f(ratio.iloc[-1] * 100.0, 2) if len(ratio) else None,
+            "ema10_pct": None, "armed": False, "armed_since": None,
+            "triggered": False, "fires": [], "history": [],
+        }
+
+    zbt_ema = ema(ratio, period=period, seed_window=period).dropna()
+    dates = list(zbt_ema.index)
+    vals = [float(v) for v in zbt_ema.values]
+    fires = []
+    last_below_idx: int | None = None
+    for i, v in enumerate(vals):
+        if v < arm_below - EPS:
+            last_below_idx = i
+        elif (
+            v > trigger_above + EPS
+            and last_below_idx is not None
+            and (i - last_below_idx) <= window
+        ):
+            fires.append({
+                "date": str(dates[i].date()),
+                "ema10_pct": _f(v * 100.0, 2),
+                "armed_date": str(dates[last_below_idx].date()),
+                "sessions": i - last_below_idx,
+            })
+            last_below_idx = None  # consume arming after fire
+
+    last_idx = len(vals) - 1
+    armed = (
+        last_below_idx is not None
+        and (last_idx - last_below_idx) <= window
+        and vals[last_idx] <= trigger_above + EPS
+    )
+    triggered_today = bool(fires and fires[-1]["date"] == str(dates[-1].date()))
+    hist = [
+        {"date": str(dt_.date()), "ema10_pct": _f(v * 100.0, 2)}
+        for dt_, v in zip(dates[-180:], vals[-180:])
+    ]
+    return {
+        "date": str(dates[-1].date()),
+        "ratio_pct": _f(float(ratio.loc[dates[-1]]) * 100.0, 2),
+        "ema10_pct": _f(vals[-1] * 100.0, 2),
+        "armed": armed,
+        "armed_since": str(dates[last_below_idx].date()) if armed and last_below_idx is not None else None,
+        "triggered": triggered_today,
+        "fires": fires,
+        "history": hist,
+    }
+
+
+def ninety_pct_volume_days(dvol_pct: pd.Series, window: int = 20) -> dict:
+    """Lowry 90% Up-Volume (DVOL% <= 10%) and 90% Down-Volume (DVOL% >= 90%) days."""
+    s = dvol_pct.dropna().sort_index()
+    if s.empty:
+        return {
+            "date": None, "latest_dvol_pct": None,
+            "up_90_last_20d": 0, "down_90_last_20d": 0, "events": [],
+        }
+    tail20 = s.tail(window)
+    up20 = int((tail20 <= 10.0 + EPS).sum())
+    dn20 = int((tail20 >= 90.0 - EPS).sum())
+    events = []
+    for d, v in s.items():
+        fv = float(v)
+        if fv >= 90.0 - EPS:
+            events.append({"date": str(d.date()), "type": "90% Down Day", "dvol_pct": _f(fv, 2)})
+        elif fv <= 10.0 + EPS:
+            events.append({"date": str(d.date()), "type": "90% Up Day", "dvol_pct": _f(fv, 2)})
+    return {
+        "date": str(s.index[-1].date()),
+        "latest_dvol_pct": _f(s.iloc[-1], 2),
+        "up_90_last_20d": up20,
+        "down_90_last_20d": dn20,
+        "events": events[-25:],
+    }
+
+
+def distribution_days(close: pd.Series, volume: pd.Series,
+                      lookback: int = 25, drop_threshold: float = -0.002,
+                      rally_expire: float = 0.05) -> dict:
+    """Canonical IBD/O'Neil Distribution Day count over trailing `lookback` sessions.
+
+    A session qualifies as a distribution day when:
+      - daily close return <= -0.20% (-0.002), AND
+      - daily volume > prior session volume (both > 0).
+    Expires after `lookback` trading sessions OR if a subsequent close rallies
+    >= +5.0% above that distribution day's close.
+    """
+    if close.empty or volume.empty:
+        return {"date": None, "active_count": None, "status": "No reading", "active_days": []}
+    common = close.index.intersection(volume.index)
+    c = close.loc[common].astype(float)
+    v = volume.loc[common].astype(float)
+    valid = c.notna() & v.notna() & (c > EPS) & (v > EPS)
+    c, v = c[valid].sort_index(), v[valid].sort_index()
+    if len(c) < 2:
+        return {"date": None, "active_count": None, "status": "No reading", "active_days": []}
+
+    rets = c.pct_change()
+    vol_up = v > v.shift(1) + EPS
+    is_dist = (rets <= drop_threshold + EPS) & vol_up
+
+    n = len(c)
+    start_idx = max(1, n - lookback)
+    active = []
+    for i in range(start_idx, n):
+        if not bool(is_dist.iloc[i]):
+            continue
+        c_i = float(c.iloc[i])
+        # Check rally expiration on strictly subsequent closes
+        if i + 1 < n and float(c.iloc[i + 1:].max()) >= c_i * (1.0 + rally_expire) - EPS:
+            continue
+        vol_chg = (float(v.iloc[i]) / float(v.iloc[i - 1]) - 1.0) * 100.0
+        active.append({
+            "date": str(c.index[i].date()),
+            "close": _f(c_i, 2),
+            "pct": _f(float(rets.iloc[i]) * 100.0, 2),
+            "volume": int(round(float(v.iloc[i]))),
+            "vol_chg_pct": _f(vol_chg, 1),
+            "sessions_ago": (n - 1) - i,
+        })
+
+    cnt = len(active)
+    status = "Heavy (5+)" if cnt >= 5 else ("Moderate (3–4)" if cnt >= 3 else "Low (0–2)")
+    return {
+        "date": str(c.index[-1].date()),
+        "active_count": cnt,
+        "status": status,
+        "active_days": list(reversed(active)),
+    }
+
+
+# -------------------------------------------- 7. Structural Trend & Drawdown
+def structural_trend_summary(macro_df: pd.DataFrame) -> list[dict]:
+    out = []
+    for label, key in (("QQQ", "qqq_m"), ("SPY", "spy_m"), ("IWM", "iwm_m")):
+        s = _col(macro_df, key)
+        if s.empty:
+            out.append({
+                "ticker": label, "date": None, "close": None, "sma200": None,
+                "pct_vs_sma200": None, "high_52w": None, "dd_52w_pct": None,
+                "days_since_52w_high": None,
+            })
+            continue
+        last_c = float(s.iloc[-1])
+        sma200 = float(s.tail(200).mean()) if len(s) >= 200 else None
+        pct_200 = None if sma200 is None else (last_c / sma200 - 1.0) * 100.0
+        w252 = s.tail(252)
+        hi_val = float(w252.max())
+        hi_date = w252.idxmax()
+        days_since = int(len(w252.loc[hi_date:]) - 1)
+        dd_pct = (last_c / hi_val - 1.0) * 100.0
+        out.append({
+            "ticker": label,
+            "date": str(s.index[-1].date()),
+            "close": _f(last_c, 2),
+            "sma200": _f(sma200, 2),
+            "pct_vs_sma200": _f(pct_200, 2),
+            "high_52w": _f(hi_val, 2),
+            "dd_52w_pct": _f(dd_pct, 2),
+            "days_since_52w_high": days_since,
+        })
+    return out
+
+
+# --------------------------------------------------- Unified Payload Builder
+def build_macro_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
+                        closes: pd.DataFrame) -> dict:
+    """Assemble the complete strict-JSON-ready `macro` block for app.py & HTML."""
+    mdf = load_macro_frame(conn)
+    vix_s = closes["vix_close"] if (not closes.empty and "vix_close" in closes.columns) else pd.Series(dtype=float)
+    tnx_s = closes["tnx_close"] if (not closes.empty and "tnx_close" in closes.columns) else pd.Series(dtype=float)
+
+    adv_s = obs["nyse_advances"].dropna() if "nyse_advances" in obs.columns else pd.Series(dtype=float)
+    dec_s = obs["nyse_declines"].dropna() if "nyse_declines" in obs.columns else pd.Series(dtype=float)
+    dvol_s = obs["dvol_pct"].dropna() if "dvol_pct" in obs.columns else pd.Series(dtype=float)
+
+    return {
+        "as_of": str(mdf.index.max().date()) if not mdf.empty else None,
+        "credit": credit_stress_summary(mdf),
+        "leadership": leadership_summary(mdf),
+        "vol_regime": vol_chop_correlation_summary(mdf, vix_s),
+        "liquidity_rates": liquidity_rates_summary(mdf, tnx_s),
+        "thrusts": {
+            "zbt": zweig_breadth_thrust(adv_s, dec_s),
+            "volume_90pct": ninety_pct_volume_days(dvol_s),
+            "distribution": {
+                "SPY": distribution_days(_col(mdf, "spy_m"), _col(mdf, "spy_vol")),
+                "QQQ": distribution_days(_col(mdf, "qqq_m"), _col(mdf, "qqq_vol")),
+            },
+        },
+        "structural": structural_trend_summary(mdf),
+    }

@@ -86,8 +86,20 @@ CREATE TABLE IF NOT EXISTS import_log (
     rows_upserted INTEGER NOT NULL,
     detail TEXT
 );
+CREATE TABLE IF NOT EXISTS macro_series (
+    -- Cross-asset macro regime data (credit, leadership, vol structure,
+    -- FRED OAS & Fed liquidity, SPY/QQQ volume for distribution days).
+    -- Isolated from `observations` and `prices` so existing workbook/gauge
+    -- invariants and replay windows never move.
+    date TEXT NOT NULL,
+    series TEXT NOT NULL,
+    value REAL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (date, series)
+);
 CREATE INDEX IF NOT EXISTS idx_obs_indicator_date ON observations(indicator, date);
 CREATE INDEX IF NOT EXISTS idx_prices_ticker_date ON prices(ticker, date);
+CREATE INDEX IF NOT EXISTS idx_macro_series_date ON macro_series(series, date);
 """
 
 
@@ -156,3 +168,15 @@ def latest_values(conn: sqlite3.Connection, date: str):
         "SELECT indicator, value FROM observations WHERE date = ?", (date,)
     ).fetchall()
     return dict(rows)
+
+
+def upsert_macro_series(conn: sqlite3.Connection, rows) -> int:
+    """rows: iterable of (date, series, value, source). Upsert keyed on (date, series)."""
+    cur = conn.executemany(
+        """INSERT INTO macro_series(date, series, value, source)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(date, series) DO UPDATE SET
+             value=excluded.value, source=excluded.source""",
+        list(rows),
+    )
+    return cur.rowcount

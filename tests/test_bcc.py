@@ -178,10 +178,10 @@ def test_bcc_latest_from_db(spy, obs):
     assert late["interpretation"] == BCC_INTERPRETATIONS[late["bcc"]]
     assert late["building_history"] is False
     assert late["n_days"] == len(hist)
-    # Underlying numbers recomputed from the stored series.
+    # Underlying numbers recomputed from the stored series on the BCC date.
     s = spy.dropna().sort_index()
     sma = s.rolling(200).mean()
-    assert late["sma200_today"] == pytest.approx(float(sma.iloc[-1]), abs=0.01)
+    assert late["sma200_today"] == pytest.approx(float(sma.loc[late["date"]]), abs=0.01)
     nahl = obs["nahl"].dropna().sort_index()
     assert late["nahl_wma9"] == pytest.approx(wma(nahl.values, 9), abs=0.01)
 
