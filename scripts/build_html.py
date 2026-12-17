@@ -462,6 +462,21 @@ HTML_TEMPLATE = r"""<!doctype html>
     </div>
 
     <div class="sec-head">
+      <h3>Gold vs. Equities Rotation (SPY / GLD) — 20-Month SMA</h3>
+      <button class="info-toggle" type="button" data-info="info-gld-eq">ⓘ Rules</button>
+    </div>
+    <div class="info-box" id="info-gld-eq">QuantifiedStrategies monthly rotation: at each calendar month-end close, if SPY ÷ GLD &gt; 20-month SMA, hold <b>LONG SPY</b> for the coming month; if at or below, switch to <b>LONG GLD</b>. Active position locks on completed month-end closes; live mid-month preview shows projected 20M SMA and whether a switch is pending. Not a workbook band.</div>
+    <div id="gld-eq-hero"></div>
+    <div class="chart-grid" style="margin-top:10px">
+      <div class="chart" id="gld-eq-ratio-chart"></div>
+      <div class="chart" id="gld-eq-equity-chart"></div>
+    </div>
+    <details>
+      <summary>Gold vs. Equities Month-End Switch History</summary>
+      <div class="tblwrap tall" style="margin-top:10px"><table id="gld-eq-switches"></table></div>
+    </details>
+
+    <div class="sec-head">
       <h3>Signal Bands — All 30 Workbook Indicators</h3>
       <div class="seg" id="band-filters">
         <input type="search" id="band-search" placeholder="Filter indicator / group…" style="min-height:30px;padding:4px 9px" />
@@ -941,6 +956,8 @@ el('btn-copy-brief').addEventListener('click', function(){
   var BS = DATA.bottom_signals || {};
   if(BS.nyse_new_lows && isNum(BS.nyse_new_lows.pct)) lines.push('- **NYSE New Lows (Washout)**: '+BS.nyse_new_lows.status+' ('+fmt(BS.nyse_new_lows.pct,2)+'% vs 20% line)');
   if(BS.nasdaq_rsma42 && isNum(BS.nasdaq_rsma42.rsma42)) lines.push('- **Nasdaq RSMA42 (^IXIC)**: '+BS.nasdaq_rsma42.status+' ('+fmt(BS.nasdaq_rsma42.rsma42,4)+' vs 0.90 sell line)');
+  var GE = DATA.gold_equities;
+  if(GE && isNum(GE.ratio)) lines.push('- **Gold vs Equities (SPY/GLD 20M SMA)**: '+GE.signal+' (month-end '+GE.month_end_date+': '+fmt(GE.ratio,4)+' vs '+fmt(GE.sma20,4)+', '+fmtS(GE.pct_vs_sma20,2,'%')+(GE.flip_pending?' · FLIP PENDING → '+GE.live_signal:'')+')');
   var md = lines.join('\n');
   if(navigator.clipboard){
     navigator.clipboard.writeText(md).then(function(){
@@ -995,6 +1012,7 @@ function renderOverview(){
   var ABSM = DATA.abs_momentum || null;
   var BSIG = DATA.bottom_signals || {};
   var NLW = BSIG.nyse_new_lows || null, RSMA = BSIG.nasdaq_rsma42 || null;
+  var GEQ = DATA.gold_equities || null;
   var mCred = MACRO.credit||{}, mOas = mCred.hy_oas||{}, mHyg = mCred.hyg_ief||{};
   var mVol = MACRO.vol_regime||{}, mLiq = MACRO.liquidity_rates||{}, mThr = MACRO.thrusts||{};
   var mZbt = mThr.zbt||{}, mV90 = mThr.volume_90pct||{}, mDist = mThr.distribution||{};
@@ -1003,6 +1021,8 @@ function renderOverview(){
   var mQf = MACRO.quant_fragility||{}, mAr = mQf.absorption_ratio||{}, mSv = mQf.semivariance||{};
 
   if(ABSM && ABSM.long_spy === false) alerts.push(pill('ABS MOMENTUM (SPY): CASH ('+fmtS(ABSM.spread_pp,2,'pp')+')', '#E05252'));
+  if(GEQ && GEQ.long_spy === false) alerts.push(pill('GOLD VS EQUITIES: LONG GLD ('+fmtS(GEQ.pct_vs_sma20,1,'%')+')', '#E8B33D'));
+  else if(GEQ && GEQ.flip_pending) alerts.push(pill('SPY/GLD MONTH-END FLIP PENDING → '+GEQ.live_signal, '#E8B33D'));
   if(NLW && NLW.washout === true) alerts.push(pill('NYSE NEW LOWS WASHOUT ('+fmt(NLW.pct,2)+'%)', '#E8B33D'));
   if(RSMA && RSMA.in_market === false) alerts.push(pill('NASDAQ RSMA42: CASH ('+fmt(RSMA.rsma42,4)+')', '#E05252'));
   if(TL && TL.firing) alerts.push(pill('TOP GAUGE FIRING', '#E05252'));
@@ -1062,12 +1082,14 @@ function renderOverview(){
   var absmCol = ABSM && ABSM.long_spy === true ? '#34A853' : (ABSM && ABSM.long_spy === false ? '#E05252' : '#9AA0A6');
   var nlwCol = NLW && NLW.washout === true ? '#E8B33D' : (NLW && NLW.washout === false ? '#34A853' : '#9AA0A6');
   var rsmaCol = RSMA && RSMA.in_market === true ? '#34A853' : (RSMA && RSMA.in_market === false ? '#E05252' : '#9AA0A6');
+  var geqCol = GEQ && GEQ.long_spy === true ? '#34A853' : (GEQ && GEQ.long_spy === false ? '#E8B33D' : '#9AA0A6');
 
   el('cockpit-grid').innerHTML =
     '<div class="cockpit-col"><div class="ctitle"><span>Trend &amp; Structure</span><span>BCC · MAs</span></div>' +
       '<div class="sig-row"><span class="k">Bear Catcher (BCC)</span><span class="v" style="color:'+bccCol+'">'+(BC&&isNum(BC.bcc)?BC.bcc+' / 7':'—')+'</span></div>' +
       (BC&&isNum(BC.bcc)?'<div class="sig-row"><span class="k">BCC Bits</span><span class="bit-pills"><span class="bit '+(BC.sma?'on':'off')+'">SMA '+BC.sma+'</span><span class="bit '+(BC.nhnl?'on':'off')+'">NHNL '+BC.nhnl+'</span><span class="bit '+(BC.dbe?'on':'off')+'">DBE '+BC.dbe+'</span></span></div>':'') +
       '<div class="sig-row"><span class="k">Abs. Momentum (SPY)</span><span class="v" style="color:'+absmCol+'">'+(ABSM&&isNum(ABSM.ret_252d_pct)?esc(ABSM.signal)+' ('+fmtS(ABSM.ret_252d_pct,1,'%')+')':'—')+'</span></div>' +
+      '<div class="sig-row"><span class="k">Gold vs Equities (20M)</span><span class="v" style="color:'+geqCol+'">'+(GEQ&&isNum(GEQ.ratio)?esc(GEQ.signal)+' ('+fmtS(GEQ.pct_vs_sma20,1,'%')+')':'—')+'</span></div>' +
       '<div class="sig-row"><span class="k">Price &gt; MAs</span><span>'+maSummary+'</span></div>' +
       '<div class="sig-row"><span class="k">SPY vs 200d / 52w DD</span><span class="v">'+fmtS(spySt.pct_vs_sma200,1,'%')+' · '+fmtS(spySt.dd_52w_pct,1,'%')+'</span></div>' +
       '<div class="sig-row"><span class="k">Leadership &gt; 50d MA</span><span class="v">'+leadAbove+' / '+leadRatios.length+' ratios</span></div>' +
@@ -1377,6 +1399,38 @@ function renderOverview(){
     }
   } else {
     el('bs-rsma-hero').innerHTML = '<div class="card"><b>Nasdaq RSMA42 (^IXIC)</b> — No reading — waiting for 252 ^IXIC closes.</div>';
+  }
+
+  // Gold vs Equities Rotation (SPY / GLD — 20-Month SMA)
+  if(GEQ && !GEQ.building_history && isNum(GEQ.ratio)){
+    var gsw = GEQ.last_switch ? ('last switch '+esc(GEQ.last_switch.date)+' ('+esc(GEQ.last_switch.from_state)+' → '+esc(GEQ.last_switch.to_state)+')') : 'no switch in scored window';
+    var gpf = GEQ.perf || {};
+    var glive = 'Live preview ('+esc(GEQ.live_date)+'): SPY/GLD '+fmt(GEQ.live_ratio,4)+' vs proj 20M SMA '+fmt(GEQ.live_proj_sma20,4)+' ('+fmtS(GEQ.live_pct_vs_sma20,2,'%')+') · '+(GEQ.flip_pending?'<b style="color:#E8B33D">FLIP PENDING → '+esc(GEQ.live_signal)+'</b>':'on track to HOLD '+esc(GEQ.signal));
+    el('gld-eq-hero').innerHTML = '<div class="hero"><div class="hstate" style="color:'+geqCol+';font-size:32px">'+esc(GEQ.signal)+'</div>' +
+      '<div><div class="hinterp">'+esc(GEQ.headline)+'</div>' +
+      '<div class="hsub">Active signal locked on month-end '+esc(GEQ.month_end_date)+' · '+gsw+' · '+fmt(GEQ.scored_months,0)+' scored months ('+fmt(GEQ.spy_months,0)+' SPY / '+fmt(GEQ.gld_months,0)+' GLD)</div>' +
+      '<div class="hbits">Month-end SPY/GLD <b>'+fmt(GEQ.ratio,4)+'</b> · 20M SMA <b>'+fmt(GEQ.sma20,4)+'</b> ('+fmtS(GEQ.pct_vs_sma20,2,'%')+') · Backtest: Rotation <b>'+fmtS(gpf.strategy_pct,1,'%')+'</b> vs SPY '+fmtS(gpf.spy_pct,1,'%')+' vs GLD '+fmtS(gpf.gld_pct,1,'%')+'</div>' +
+      '<div class="hsub" style="margin-top:4px">'+glive+'</div></div></div>';
+    var gh = GEQ.history || [];
+    if(gh.length){
+      draw('gld-eq-ratio-chart', [
+        {x:gh.map(function(r){return r.date;}), y:gh.map(function(r){return r.ratio;}), mode:'lines+markers', name:'SPY / GLD (Month-End)', line:{color:'#5B8DEF', width:2}, marker:{size:4}},
+        {x:gh.map(function(r){return r.date;}), y:gh.map(function(r){return r.sma20;}), mode:'lines', name:'20-Month SMA', line:{color:'#E8B33D', dash:'dash', width:1.8}}
+      ], plotLayout('SPY / GLD Month-End Ratio vs 20-Month SMA', 'SPY ÷ GLD', 320));
+      draw('gld-eq-equity-chart', [
+        {x:gh.map(function(r){return r.date;}), y:gh.map(function(r){return r.strategy_idx;}), mode:'lines', name:'Rotation Strategy', line:{color:'#34A853', width:2.2}},
+        {x:gh.map(function(r){return r.date;}), y:gh.map(function(r){return r.spy_idx;}), mode:'lines', name:'Buy & Hold SPY', line:{color:'#5B8DEF', dash:'dash', width:1.5}},
+        {x:gh.map(function(r){return r.date;}), y:gh.map(function(r){return r.gld_idx;}), mode:'lines', name:'Buy & Hold GLD', line:{color:'#E8B33D', dash:'dot', width:1.5}}
+      ], plotLayout('SPY / GLD Rotation Equity Curve vs Buy & Hold (Indexed = 100)', 'Index (Start = 100)', 320));
+    }
+    var gsws = GEQ.switches || [];
+    el('gld-eq-switches').innerHTML = tableHTML([{t:'Month-End'},{t:'From'},{t:'To'},{t:'SPY/GLD',c:'num'},{t:'20M SMA',c:'num'},{t:'% vs 20M',c:'num'}],
+      gsws.length ? gsws.slice().reverse().map(function(r){
+        return '<tr><td class="date">'+esc(r.date)+'</td><td>'+esc(r.from_state)+'</td><td>'+pill(r.to_state, r.to_state==='LONG SPY'?'#34A853':'#E8B33D')+'</td>' +
+          '<td class="num">'+fmt(r.ratio,4)+'</td><td class="num">'+fmt(r.sma20,4)+'</td><td class="num">'+fmtS(r.pct_vs_sma20,2,'%')+'</td></tr>';
+      }).join('') : '<tr><td colspan="6">No switches in scored window.</td></tr>');
+  } else {
+    el('gld-eq-hero').innerHTML = '<div class="card"><b>Gold vs. Equities Rotation</b> — No reading — waiting for 20 completed months of SPY &amp; GLD.</div>';
   }
 
   // Signal Bands table

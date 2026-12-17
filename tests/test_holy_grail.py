@@ -74,18 +74,21 @@ def test_build_html_strict_json_and_all_sections(tmp_path):
     for qid in ("macro-ar-chart", "macro-asvr-chart"):
         assert f'id="{qid}"' in text
 
-    # Timing Indicators (Absolute Momentum + Bottom Signals) present in HTML & JSON,
+    # Timing Indicators (Absolute Momentum + Bottom Signals + Gold vs Equities) present in HTML & JSON,
     # and NEVER in the 30-row workbook band_status table
-    for dom_id in ("absm-hero", "absm-chart", "bs-nyse-hero", "bs-rsma-hero"):
+    for dom_id in ("absm-hero", "absm-chart", "bs-nyse-hero", "bs-rsma-hero",
+                   "gld-eq-hero", "gld-eq-ratio-chart", "gld-eq-equity-chart"):
         assert f'id="{dom_id}"' in text
     assert "abs_momentum" in embedded
     assert embedded["abs_momentum"]["signal"] in ("LONG SPY", "CASH")
     assert "bottom_signals" in embedded
     assert embedded["bottom_signals"]["nyse_new_lows"]["status"] in ("OK", "WASHOUT")
     assert embedded["bottom_signals"]["nasdaq_rsma42"]["status"] in ("IN", "CASH")
+    assert "gold_equities" in embedded
+    assert embedded["gold_equities"]["signal"] in ("LONG SPY", "LONG GLD")
     assert len(embedded["band_status"]) == 30
     band_codes = {r["code"] for r in embedded["band_status"]}
-    for non_band in ("abs_momentum", "nyse_new_lows", "nasdaq_rsma42", "ixic"):
+    for non_band in ("abs_momentum", "nyse_new_lows", "nasdaq_rsma42", "ixic", "gold_equities", "gld"):
         assert non_band not in band_codes
 
 

@@ -58,7 +58,7 @@ def main() -> int:
     for needle in ("As of", "Fear & Greed", "McC OSC", "SUMM Index",
                    "Bear Catcher", "Top Gauge", "Hindenburg Omen",
                    "Yield Curve", "Absolute Momentum", "Bottom Signals",
-                   "Moving averages vs price"):
+                   "Gold vs. Equities", "Moving averages vs price"):
         print(f"  Overview contains {needle!r}: {needle in texts}")
         if needle not in texts:
             failed = True

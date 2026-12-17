@@ -359,6 +359,11 @@ def test_live_db_build_timing_payload_strict_json():
     # Verify exact Oct 30, 2026 benchmark cited by user (^IXIC ~ 1.15)
     by_date = {r["date"]: r["rsma42"] for r in bs["nasdaq_rsma42"]["history"]}
     assert by_date["2026-10-30"] == pytest.approx(1.15, abs=0.01)
+    ge = timing["gold_equities"]
+    assert ge["signal"] in ("LONG SPY", "LONG GLD")
+    assert ge["scored_months"] >= 70
+    assert ge["ratio"] is not None and ge["sma20"] is not None
+    assert ge["perf"]["strategy_pct"] is not None
 
 
 # ------------------------------------ 9. Upstream Quant Fragility Indicators
@@ -421,3 +426,37 @@ def test_asymmetric_semivariance_ratio_good_bad_and_balanced():
     assert abs(res_bal["asvr_21d"]) < 0.10
     assert res_bal["triggered"] is False
     assert res_bal["status"] == "BALANCED"
+
+
+def test_gold_equities_rotation_month_end_and_flip_pending():
+    empty = macro.gold_equities_rotation(pd.Series(dtype=float), pd.Series(dtype=float))
+    assert empty["signal"] == "No reading" and empty["building_history"] is True
+
+    # Build 22 completed month-ends + 1 mid-month day (2025-11-12):
+    # Months 1..20 (2024-01..2025-08): SPY=200, GLD=100 -> ratio=2.00 -> 20M SMA=2.00 -> tie => LONG GLD
+    # Month 21 (2025-09): SPY=240, GLD=100 -> ratio=2.40 > 20M SMA=2.02 -> LONG SPY (switch!)
+    # Month 22 (2025-10): SPY=250, GLD=100 -> ratio=2.50 > 20M SMA=2.045 -> LONG SPY
+    # Mid-month (2025-11-12): SPY=160, GLD=100 -> ratio=1.60 < proj 20M SMA -> flip_pending=True (LONG GLD)
+    me_dates = pd.date_range("2024-01-31", periods=22, freq="BME")
+    all_dates = me_dates.append(pd.DatetimeIndex([pd.Timestamp("2025-11-12")]))
+    spy_vals = [200.0] * 20 + [240.0, 250.0, 160.0]
+    gld_vals = [100.0] * 23
+
+    res = macro.gold_equities_rotation(pd.Series(spy_vals, index=all_dates), pd.Series(gld_vals, index=all_dates))
+    assert res["building_history"] is False
+    assert res["scored_months"] == 3
+    assert res["history"][0]["signal"] == "LONG GLD"   # exact tie at 2.00 => LONG GLD
+    assert res["history"][1]["signal"] == "LONG SPY"   # 2.40 > 2.02 => LONG SPY
+    assert res["signal"] == "LONG SPY"                 # locked from completed Oct month-end
+    assert res["month_end_date"] == str(me_dates[-1].date())
+    assert res["is_month_end"] is False
+    assert res["live_date"] == "2025-11-12"
+    assert res["live_signal"] == "LONG GLD"
+    assert res["flip_pending"] is True
+    assert len(res["switches"]) == 1
+    assert res["switches"][0]["to_state"] == "LONG SPY"
+    # Zero-lookahead equity check:
+    #   Month 20->21 held GLD (0% return) -> strat_idx stays 100.0
+    #   Month 21->22 held SPY (250/240 - 1 = +4.167%) -> strat_idx = 104.17
+    assert res["history"][1]["strategy_idx"] == pytest.approx(100.0, abs=0.01)
+    assert res["history"][2]["strategy_idx"] == pytest.approx(104.17, abs=0.02)

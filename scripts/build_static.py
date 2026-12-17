@@ -712,9 +712,11 @@ def main() -> Path:
     # --- Timing Indicators (user-specified, not workbook bands) ---
     # 1. Absolute Momentum (SPY 252d return vs ^IRX T-bill rate)
     # 2. Bottom Signals (NYSE New Lows washout & Nasdaq RSMA42 ^IXIC — side by side, never combined)
+    # 3. Gold vs Equities Rotation (SPY / GLD vs 20-month SMA, month-end rebalance)
     timing = build_timing_payload(conn, obs, closes)
     data["abs_momentum"] = timing["abs_momentum"]
     data["bottom_signals"] = timing["bottom_signals"]
+    data["gold_equities"] = timing["gold_equities"]
 
     # --- full history (for Historical Analysis + Data Explorer) ---
     # Exclude TQQQ position-log columns from public export.

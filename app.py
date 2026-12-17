@@ -269,11 +269,16 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
     bsig = timing.get("bottom_signals", {})
     nl_w = bsig.get("nyse_new_lows", {})
     rsma = bsig.get("nasdaq_rsma42", {})
+    gld_eq = timing.get("gold_equities", {})
 
     # --- Active Highlights Strip (pure facts, zero composite score)
     alerts = []
     if absm.get("long_spy") is False:
         alerts.append(pill_html(f"ABS MOMENTUM (SPY): CASH ({fmt_sign(absm.get('spread_pp'),2,'pp')})", "#E05252"))
+    if gld_eq.get("long_spy") is False:
+        alerts.append(pill_html(f"GOLD VS EQUITIES: LONG GLD ({fmt_sign(gld_eq.get('pct_vs_sma20'),1,'%')})", "#E8B33D"))
+    elif gld_eq.get("flip_pending"):
+        alerts.append(pill_html(f"SPY/GLD MONTH-END FLIP PENDING → {gld_eq.get('live_signal')}", "#E8B33D"))
     if nl_w.get("washout") is True:
         alerts.append(pill_html(f"NYSE NEW LOWS WASHOUT ({fmt(nl_w.get('pct'),2)}%)", "#E8B33D"))
     if rsma.get("in_market") is False:
@@ -366,12 +371,14 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
     absm_col = "#34A853" if absm.get("long_spy") is True else ("#E05252" if absm.get("long_spy") is False else "#9AA0A6")
     nlw_col = "#E8B33D" if nl_w.get("washout") is True else ("#34A853" if nl_w.get("washout") is False else "#9AA0A6")
     rsma_col = "#34A853" if rsma.get("in_market") is True else ("#E05252" if rsma.get("in_market") is False else "#9AA0A6")
+    gld_col = "#34A853" if gld_eq.get("long_spy") is True else ("#E8B33D" if gld_eq.get("long_spy") is False else "#9AA0A6")
 
     ck = st.columns(4)
     ck[0].markdown(
         "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Trend &amp; Structure</div>"
         f"<div class='hg-row'><span class='k'>Bear Catcher (BCC)</span><span class='v' style='color:{bcc_col}'>{bcc['bcc'] if bcc['bcc'] is not None else '—'} / 7</span></div>"
         f"<div class='hg-row'><span class='k'>Abs. Momentum (SPY)</span><span class='v' style='color:{absm_col}'>{absm.get('signal','—')} ({fmt_sign(absm.get('ret_252d_pct'),1,'%')} vs {fmt(absm.get('irx_pct'),2)}%)</span></div>"
+        f"<div class='hg-row'><span class='k'>Gold vs Equities (20M)</span><span class='v' style='color:{gld_col}'>{gld_eq.get('signal','—')} ({fmt_sign(gld_eq.get('pct_vs_sma20'),1,'%')})</span></div>"
         f"<div class='hg-row'><span class='k'>QQQ / SPY / IWM &gt; MAs</span><span class='v'>{ma_counts['QQQ']}/6 · {ma_counts['SPY']}/6 · {ma_counts['IWM']}/6</span></div>"
         f"<div class='hg-row'><span class='k'>SPY vs 200d / 52w DD</span><span class='v'>{fmt_sign(spy_st.get('pct_vs_sma200'),1,'%')} · {fmt_sign(spy_st.get('dd_52w_pct'),1,'%')}</span></div>"
         f"<div class='hg-row'><span class='k'>$NAHL vs WMA9</span><span class='v' style='color:{'#34A853' if nl['bullish'] else '#E05252'}'>{'BULLISH' if nl['bullish'] else ('BEARISH' if nl['bullish'] is False else '—')}</span></div>"
@@ -871,6 +878,66 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
                 _rfig.add_hline(y=1.00, line_dash="dot", line_color="#687385")
                 _style_fig(_rfig, "Nasdaq Composite (^IXIC) RSMA42 (42d MA ÷ 42d MA 210 Bars Ago)", y_title="Ratio", height=290)
                 st.plotly_chart(_rfig, width="stretch")
+
+    # --- 3. Gold vs. Equities Rotation (SPY / GLD — 20-Month SMA)
+    st.subheader("Gold vs. Equities Rotation (SPY / GLD) — 20-Month SMA")
+    st.caption(
+        "QuantifiedStrategies month-end rotation: if SPY ÷ GLD closes a calendar month above its 20-month SMA, hold SPY for the coming month; "
+        "if at or below, rotate to GLD. Active position locks on completed month-ends; live mid-month preview tracks whether a switch is pending. Not a workbook band."
+    )
+    if gld_eq.get("building_history") or gld_eq.get("ratio") is None:
+        st.write("No reading — waiting for 20 completed months of SPY & GLD closes.")
+    else:
+        _gsw = gld_eq.get("last_switch")
+        _gsw_txt = (
+            f"last switch {_gsw['date']} ({_gsw['from_state']} → {_gsw['to_state']})"
+            if _gsw else "no switch in scored window"
+        )
+        _live_note = (
+            f"Live preview ({gld_eq['live_date']}): SPY/GLD {gld_eq['live_ratio']:.4f} vs proj 20M SMA {gld_eq['live_proj_sma20']:.4f} "
+            f"({gld_eq['live_pct_vs_sma20']:+.2f}%) · {'⚠ FLIP PENDING → ' + gld_eq['live_signal'] if gld_eq.get('flip_pending') else 'on track to HOLD ' + gld_eq['signal']}"
+        )
+        _perf = gld_eq.get("perf") or {}
+        st.markdown(
+            f"<div class='hg-hero'><div class='hg-hero-val' style='color:{gld_col};font-size:32px'>{gld_eq['signal']}</div>"
+            f"<div><div style='font-size:16px;font-weight:700'>{gld_eq['headline']}</div>"
+            f"<div style='color:#9AA4B2;font-size:13px'>Active signal locked on month-end {gld_eq['month_end_date']} · {_gsw_txt} · "
+            f"{gld_eq['scored_months']} scored months ({gld_eq['spy_months']} SPY / {gld_eq['gld_months']} GLD)</div>"
+            f"<div style='color:#E8EAED;font-size:12.5px;margin-top:4px;font-family:monospace'>"
+            f"Month-end SPY/GLD {gld_eq['ratio']:.4f} · 20M SMA {gld_eq['sma20']:.4f} ({gld_eq['pct_vs_sma20']:+.2f}%) · "
+            f"Backtest ({gld_eq['scored_months']}m): Rotation {fmt_sign(_perf.get('strategy_pct'),1,'%')} vs SPY {fmt_sign(_perf.get('spy_pct'),1,'%')} vs GLD {fmt_sign(_perf.get('gld_pct'),1,'%')}</div>"
+            f"<div style='color:#9AA4B2;font-size:12px;margin-top:3px'>{_live_note}</div></div></div>",
+            unsafe_allow_html=True,
+        )
+        _gh = gld_eq.get("history") or []
+        if _gh:
+            _gdf = pd.DataFrame(_gh)
+            _gdf["date"] = pd.to_datetime(_gdf["date"])
+            gc1, gc2 = st.columns(2)
+            with gc1:
+                _grfig = go.Figure()
+                _grfig.add_trace(go.Scatter(x=_gdf["date"], y=_gdf["ratio"], mode="lines+markers",
+                                            name="SPY / GLD (Month-End)", line=dict(color="#5B8DEF", width=2), marker=dict(size=4)))
+                _grfig.add_trace(go.Scatter(x=_gdf["date"], y=_gdf["sma20"], mode="lines",
+                                            name="20-Month SMA", line=dict(color="#E8B33D", dash="dash", width=1.8)))
+                _style_fig(_grfig, "SPY / GLD Month-End Ratio vs 20-Month SMA", y_title="SPY ÷ GLD", height=320)
+                st.plotly_chart(_grfig, width="stretch")
+            with gc2:
+                _gefig = go.Figure()
+                _gefig.add_trace(go.Scatter(x=_gdf["date"], y=_gdf["strategy_idx"], mode="lines",
+                                            name="Rotation Strategy", line=dict(color="#34A853", width=2.2)))
+                _gefig.add_trace(go.Scatter(x=_gdf["date"], y=_gdf["spy_idx"], mode="lines",
+                                            name="Buy & Hold SPY", line=dict(color="#5B8DEF", dash="dash", width=1.5)))
+                _gefig.add_trace(go.Scatter(x=_gdf["date"], y=_gdf["gld_idx"], mode="lines",
+                                            name="Buy & Hold GLD", line=dict(color="#E8B33D", dash="dot", width=1.5)))
+                _style_fig(_gefig, "SPY / GLD Rotation Equity Curve vs Buy & Hold (Indexed = 100)", y_title="Index (Start = 100)", height=320)
+                st.plotly_chart(_gefig, width="stretch")
+        with st.expander(f"Gold vs. Equities Month-End Switch History ({len(gld_eq.get('switches') or [])} switches)"):
+            _gsws = gld_eq.get("switches") or []
+            if _gsws:
+                st.dataframe(pd.DataFrame(list(reversed(_gsws))), width="stretch", hide_index=True)
+            else:
+                st.caption("No switches in scored window.")
 
     # --- VIX 20y episodes
     with st.expander("VIX Capitulation — 20-Year Episode Tables & Bullish Triggers"):

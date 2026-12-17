@@ -60,6 +60,9 @@ MACRO_YF_TICKERS: dict[str, str] = {
     "xlb": "XLB",
     "xlre": "XLRE",
     "xlc": "XLC",
+    # Gold vs Equities 20-month SMA rotation (2019+ history, isolated from spy_m)
+    "gld": "GLD",
+    "spy_lt": "SPY",
 }
 
 SECTOR_SERIES: tuple[str, ...] = (
@@ -70,10 +73,13 @@ SECTOR_SERIES: tuple[str, ...] = (
 #   - spy_m from 2023-11-30: 252 trading-day return starts 2024-12-02 (512 scored days through 2026-12-16)
 #   - ixic  from 2023-12-01: RSMA42 (42d MA / 42d MA lagged 210 bars) starts 2024-12-02 (512 scored days)
 #   - 11 SPDR sectors from 2022-01-01: 252d rolling PCA + 252d Z-score warmup for ΔAR
+#   - gld / spy_lt from 2019-01-01: 20-month SMA warmup + multi-year monthly rotation history
 # Isolated in `macro_series` so `prices` (source='yfinance') and the Top Gauge replay window stay untouched.
 MACRO_YF_STARTS: dict[str, str] = {
     "spy_m": "2023-11-30",
     "ixic": "2023-12-01",
+    "gld": "2019-01-01",
+    "spy_lt": "2019-01-01",
     **{code: "2022-01-01" for code in SECTOR_SERIES},
 }
 
@@ -940,9 +946,183 @@ def nasdaq_rsma42(ixic_close: pd.Series, ma_window: int = 42,
     }
 
 
+def gold_equities_rotation(spy_close: pd.Series, gld_close: pd.Series,
+                           ma_months: int = 20) -> dict:
+    """QuantifiedStrategies S&P 500 vs Gold (SPY / GLD) 20-Month SMA Rotation.
+
+    Rules (evaluated at each completed calendar month-end close):
+      - If (SPY / GLD) > 20-month simple moving average -> LONG SPY for the coming month.
+      - If (SPY / GLD) <= 20-month simple moving average -> LONG GLD for the coming month.
+    Also provides a live mid-month preview (latest daily close vs projected 20M SMA)
+    and a zero-lookahead monthly rotation equity curve vs Buy & Hold SPY and GLD.
+    """
+    empty = {
+        "month_end_date": None, "signal": "No reading", "long_spy": None,
+        "headline": "No reading — waiting for 20 completed months of SPY & GLD",
+        "ratio": None, "sma20": None, "pct_vs_sma20": None,
+        "spy_close": None, "gld_close": None,
+        "live_date": None, "live_ratio": None, "live_proj_sma20": None,
+        "live_pct_vs_sma20": None, "live_signal": None, "is_month_end": None,
+        "flip_pending": False,
+        "scored_months": 0, "spy_months": 0, "gld_months": 0,
+        "months_in_state": None, "last_switch": None, "switches": [],
+        "perf": {"strategy_pct": None, "spy_pct": None, "gld_pct": None},
+        "building_history": True, "history": [],
+    }
+    if spy_close is None or gld_close is None or spy_close.empty or gld_close.empty:
+        return empty
+
+    s = pd.Series(spy_close).dropna().sort_index().astype(float)
+    g = pd.Series(gld_close).dropna().sort_index().astype(float)
+    common = s.index.intersection(g.index).sort_values()
+    if len(common) == 0:
+        return empty
+
+    df = pd.DataFrame({"spy": s.loc[common], "gld": g.loc[common]})
+    df = df[(df["spy"] > EPS) & (df["gld"] > EPS)].copy()
+    if df.empty:
+        return empty
+    df["ratio"] = df["spy"] / df["gld"]
+
+    # Last actual trading day of each calendar month
+    ym = df.index.to_period("M")
+    m_rows = []
+    for _, grp in df.groupby(ym, sort=True):
+        last_d = grp.index[-1]
+        m_rows.append((last_d, float(grp.iloc[-1]["spy"]), float(grp.iloc[-1]["gld"]), float(grp.iloc[-1]["ratio"])))
+    mdf = pd.DataFrame(m_rows, columns=["date", "spy", "gld", "ratio"]).set_index("date").sort_index()
+
+    last_dt = pd.Timestamp(df.index[-1])
+    next_bday = last_dt + pd.offsets.BDay(1)
+    is_month_end = bool(next_bday.month != last_dt.month)
+    completed = mdf if is_month_end else mdf.iloc[:-1]
+    if len(completed) < ma_months:
+        return empty
+
+    sma20 = completed["ratio"].rolling(ma_months, min_periods=ma_months).mean()
+    scored = completed.loc[sma20.notna()].copy()
+    scored["sma20"] = sma20.loc[scored.index]
+    if scored.empty:
+        return empty
+
+    hist = []
+    switches = []
+    prev_sig: str | None = None
+    last_flip_idx = 0
+    spy_months = 0
+    gld_months = 0
+
+    # Zero-lookahead monthly equity curve indexed to 100 on first scored month-end
+    strat_idx = 100.0
+    spy_idx = 100.0
+    gld_idx = 100.0
+    prev_spy: float | None = None
+    prev_gld: float | None = None
+
+    for i, (d, row) in enumerate(scored.iterrows()):
+        sc = float(row["spy"])
+        gc = float(row["gld"])
+        rv = float(row["ratio"])
+        mv = float(row["sma20"])
+        pct_vs = (rv / mv - 1.0) * 100.0
+        is_long_spy = bool(rv > mv + EPS)
+        sig = "LONG SPY" if is_long_spy else "LONG GLD"
+
+        if prev_sig is not None and prev_spy is not None and prev_gld is not None:
+            r_spy = sc / prev_spy - 1.0
+            r_gld = gc / prev_gld - 1.0
+            spy_idx *= (1.0 + r_spy)
+            gld_idx *= (1.0 + r_gld)
+            strat_idx *= (1.0 + (r_spy if prev_sig == "LONG SPY" else r_gld))
+
+        if is_long_spy:
+            spy_months += 1
+        else:
+            gld_months += 1
+
+        d_str = str(pd.Timestamp(d).date())
+        rec = {
+            "date": d_str,
+            "spy_close": _f(sc, 2),
+            "gld_close": _f(gc, 2),
+            "ratio": _f(rv, 4),
+            "sma20": _f(mv, 4),
+            "pct_vs_sma20": _f(pct_vs, 2),
+            "signal": sig,
+            "strategy_idx": _f(strat_idx, 2),
+            "spy_idx": _f(spy_idx, 2),
+            "gld_idx": _f(gld_idx, 2),
+        }
+        hist.append(rec)
+        if prev_sig is not None and sig != prev_sig:
+            switches.append({
+                "date": d_str,
+                "from_state": prev_sig,
+                "to_state": sig,
+                "ratio": rec["ratio"],
+                "sma20": rec["sma20"],
+                "pct_vs_sma20": rec["pct_vs_sma20"],
+            })
+            last_flip_idx = i
+        prev_sig = sig
+        prev_spy = sc
+        prev_gld = gc
+
+    last_rec = hist[-1]
+    is_long_now = last_rec["signal"] == "LONG SPY"
+    headline = (
+        "SPY / GLD closed above its 20-month SMA — stay LONG SPY this month"
+        if is_long_now
+        else "SPY / GLD closed at or below its 20-month SMA — rotate to LONG GLD this month"
+    )
+
+    # Live mid-month preview (or exact month-end if today is month-end)
+    live_ratio = float(df.iloc[-1]["ratio"])
+    if is_month_end:
+        proj_sma = float(scored.iloc[-1]["sma20"])
+    else:
+        proj_sma = (float(completed["ratio"].tail(ma_months - 1).sum()) + live_ratio) / float(ma_months)
+    live_pct = (live_ratio / proj_sma - 1.0) * 100.0
+    live_sig = "LONG SPY" if live_ratio > proj_sma + EPS else "LONG GLD"
+    flip_pending = bool((not is_month_end) and (live_sig != last_rec["signal"]))
+
+    return {
+        "month_end_date": last_rec["date"],
+        "signal": last_rec["signal"],
+        "long_spy": is_long_now,
+        "headline": headline,
+        "ratio": last_rec["ratio"],
+        "sma20": last_rec["sma20"],
+        "pct_vs_sma20": last_rec["pct_vs_sma20"],
+        "spy_close": last_rec["spy_close"],
+        "gld_close": last_rec["gld_close"],
+        "live_date": str(last_dt.date()),
+        "live_ratio": _f(live_ratio, 4),
+        "live_proj_sma20": _f(proj_sma, 4),
+        "live_pct_vs_sma20": _f(live_pct, 2),
+        "live_signal": live_sig,
+        "is_month_end": is_month_end,
+        "flip_pending": flip_pending,
+        "scored_months": len(hist),
+        "spy_months": spy_months,
+        "gld_months": gld_months,
+        "months_in_state": (len(hist) - 1) - last_flip_idx + 1 if switches else len(hist),
+        "last_switch": switches[-1] if switches else None,
+        "switches": switches,
+        "perf": {
+            "strategy_pct": _f(strat_idx - 100.0, 1),
+            "spy_pct": _f(spy_idx - 100.0, 1),
+            "gld_pct": _f(gld_idx - 100.0, 1),
+        },
+        "building_history": False,
+        "history": hist,
+    }
+
+
 def build_timing_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
                          closes: pd.DataFrame) -> dict:
-    """Assemble strict-JSON-ready timing gauges (Absolute Momentum + Bottom Signals).
+    """Assemble strict-JSON-ready timing gauges (Absolute Momentum, Bottom Signals,
+    and Gold vs Equities 20-Month SMA Rotation).
 
     None of these are workbook series: none has a workbook band and none enters
     band_status. NYSE New Lows and Nasdaq RSMA42 are kept strictly separate.
@@ -964,6 +1144,8 @@ def build_timing_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
     lows_s = obs["nyse_new_lows"].dropna() if "nyse_new_lows" in obs.columns else pd.Series(dtype=float)
     iss_s = obs["nyse_issues_traded"].dropna() if "nyse_issues_traded" in obs.columns else pd.Series(dtype=float)
     cal = spy_for_mom.index if not spy_for_mom.empty else None
+    spy_lt = _col(mdf, "spy_lt")
+    gld_s = _col(mdf, "gld")
 
     return {
         "abs_momentum": absolute_momentum_spy(spy_for_mom, irx_s),
@@ -971,6 +1153,7 @@ def build_timing_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
             "nyse_new_lows": nyse_new_lows_washout(lows_s, iss_s, trading_dates=cal),
             "nasdaq_rsma42": nasdaq_rsma42(ixic_s),
         },
+        "gold_equities": gold_equities_rotation(spy_lt, gld_s),
     }
 
 
