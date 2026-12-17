@@ -434,6 +434,34 @@ HTML_TEMPLATE = r"""<!doctype html>
     <div class="cards" id="esbd-overview"></div>
 
     <div class="sec-head">
+      <h3>Absolute Momentum (SPY) — 252-Day Return vs the T-Bill Rate</h3>
+      <button class="info-toggle" type="button" data-info="info-absm">ⓘ Rules</button>
+    </div>
+    <div class="info-box" id="info-absm">Gary Antonacci's absolute momentum (daily 252-bar SPY unadjusted Yahoo close return vs ^IRX 13-week T-bill yield). Yahoo quotes ^IRX directly in percent (4.24 = 4.24%); bond-market holidays use the published carried close. Strictly above ^IRX = LONG SPY; at or below = CASH (exit to T-bills, not a short). Not a workbook band.</div>
+    <div id="absm-hero"></div>
+    <div class="chart" id="absm-chart" style="margin-top:10px"></div>
+    <details>
+      <summary>Absolute Momentum (SPY) Cross History</summary>
+      <div class="tblwrap tall" style="margin-top:10px"><table id="absm-crosses"></table></div>
+    </details>
+
+    <div class="sec-head">
+      <h3>Bottom Signals — NYSE Washout and Nasdaq Trend Exit</h3>
+      <button class="info-toggle" type="button" data-info="info-bottom-signals">ⓘ Rules</button>
+    </div>
+    <div class="info-box" id="info-bottom-signals">Two unrelated Shrewd'm Mechanical Investing gauges shown side by side and never combined into one signal. (1) NYSE New Lows: WSJ Market Diary 52-week new lows ÷ issues traded; strictly &gt; 20% = WASHOUT (bottom warning, not a bottom call). (2) Nasdaq RSMA42 (^IXIC): 42-day average close ÷ 42-day average close ending 210 bars ago; below 0.90 = sell to CASH, at or above 0.90 = stay IN. Neither is a workbook band.</div>
+    <div class="chart-grid" style="margin-top:8px">
+      <div>
+        <div id="bs-nyse-hero"></div>
+        <div class="chart" id="bs-nyse-chart" style="margin-top:8px"></div>
+      </div>
+      <div>
+        <div id="bs-rsma-hero"></div>
+        <div class="chart" id="bs-rsma-chart" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <div class="sec-head">
       <h3>Signal Bands — All 30 Workbook Indicators</h3>
       <div class="seg" id="band-filters">
         <input type="search" id="band-search" placeholder="Filter indicator / group…" style="min-height:30px;padding:4px 9px" />
@@ -895,6 +923,11 @@ el('btn-copy-brief').addEventListener('click', function(){
   if(TL) lines.push('- **Top Gauge**: '+(TL.firing?'FIRING':'SILENT')+' ('+fmt(TL.days_since_last_fire,0)+'d)');
   var YL = (DATA.yield_curve||{}).latest;
   if(YL) lines.push('- **Yield Curve (3M-10Y)**: '+YL.status+' ('+fmt(YL.spread,2)+'pp)');
+  var AM = DATA.abs_momentum;
+  if(AM && isNum(AM.ret_252d_pct)) lines.push('- **Absolute Momentum (SPY)**: '+AM.signal+' (SPY 252d '+fmtS(AM.ret_252d_pct,2,'%')+' vs ^IRX '+fmt(AM.irx_pct,2)+'%)');
+  var BS = DATA.bottom_signals || {};
+  if(BS.nyse_new_lows && isNum(BS.nyse_new_lows.pct)) lines.push('- **NYSE New Lows (Washout)**: '+BS.nyse_new_lows.status+' ('+fmt(BS.nyse_new_lows.pct,2)+'% vs 20% line)');
+  if(BS.nasdaq_rsma42 && isNum(BS.nasdaq_rsma42.rsma42)) lines.push('- **Nasdaq RSMA42 (^IXIC)**: '+BS.nasdaq_rsma42.status+' ('+fmt(BS.nasdaq_rsma42.rsma42,4)+' vs 0.90 sell line)');
   var md = lines.join('\n');
   if(navigator.clipboard){
     navigator.clipboard.writeText(md).then(function(){
@@ -946,12 +979,18 @@ function renderOverview(){
   var BC = (DATA.bcc||{}).latest, TL = (DATA.top||{}).latest, HL = (DATA.hindenburg||{}).latest;
   var VL = (DATA.vix||{}).latest, BL = (DATA.bpnya||{}).latest, EL = (DATA.esbd||{}).latest;
   var YL = (DATA.yield_curve||{}).latest, ML = (DATA.mcc||{}).latest;
+  var ABSM = DATA.abs_momentum || null;
+  var BSIG = DATA.bottom_signals || {};
+  var NLW = BSIG.nyse_new_lows || null, RSMA = BSIG.nasdaq_rsma42 || null;
   var mCred = MACRO.credit||{}, mOas = mCred.hy_oas||{}, mHyg = mCred.hyg_ief||{};
   var mVol = MACRO.vol_regime||{}, mLiq = MACRO.liquidity_rates||{}, mThr = MACRO.thrusts||{};
   var mZbt = mThr.zbt||{}, mV90 = mThr.volume_90pct||{}, mDist = mThr.distribution||{};
   var mSpyD = mDist.SPY||{}, mQqqD = mDist.QQQ||{};
   var mStruct = {}; (MACRO.structural||[]).forEach(function(r){ mStruct[r.ticker]=r; });
 
+  if(ABSM && ABSM.long_spy === false) alerts.push(pill('ABS MOMENTUM (SPY): CASH ('+fmtS(ABSM.spread_pp,2,'pp')+')', '#E05252'));
+  if(NLW && NLW.washout === true) alerts.push(pill('NYSE NEW LOWS WASHOUT ('+fmt(NLW.pct,2)+'%)', '#E8B33D'));
+  if(RSMA && RSMA.in_market === false) alerts.push(pill('NASDAQ RSMA42: CASH ('+fmt(RSMA.rsma42,4)+')', '#E05252'));
   if(TL && TL.firing) alerts.push(pill('TOP GAUGE FIRING', '#E05252'));
   if(HL && HL.status !== 'INACTIVE') alerts.push(pill('HINDENBURG: '+HL.status, HL.status==='CONFIRMED'?'#E05252':'#E8B33D'));
   if(VL && VL.signal && VL.signal.triggered) alerts.push(pill('VIX CAPITULATION TRIGGERED', '#34A853'));
@@ -1004,11 +1043,15 @@ function renderOverview(){
   var spySt = mStruct.SPY || {};
   var leadRatios = (MACRO.leadership||{}).ratios || [];
   var leadAbove = leadRatios.filter(function(r){ return r.above_50d_ma === true; }).length;
+  var absmCol = ABSM && ABSM.long_spy === true ? '#34A853' : (ABSM && ABSM.long_spy === false ? '#E05252' : '#9AA0A6');
+  var nlwCol = NLW && NLW.washout === true ? '#E8B33D' : (NLW && NLW.washout === false ? '#34A853' : '#9AA0A6');
+  var rsmaCol = RSMA && RSMA.in_market === true ? '#34A853' : (RSMA && RSMA.in_market === false ? '#E05252' : '#9AA0A6');
 
   el('cockpit-grid').innerHTML =
     '<div class="cockpit-col"><div class="ctitle"><span>Trend &amp; Structure</span><span>BCC · MAs</span></div>' +
       '<div class="sig-row"><span class="k">Bear Catcher (BCC)</span><span class="v" style="color:'+bccCol+'">'+(BC&&isNum(BC.bcc)?BC.bcc+' / 7':'—')+'</span></div>' +
       (BC&&isNum(BC.bcc)?'<div class="sig-row"><span class="k">BCC Bits</span><span class="bit-pills"><span class="bit '+(BC.sma?'on':'off')+'">SMA '+BC.sma+'</span><span class="bit '+(BC.nhnl?'on':'off')+'">NHNL '+BC.nhnl+'</span><span class="bit '+(BC.dbe?'on':'off')+'">DBE '+BC.dbe+'</span></span></div>':'') +
+      '<div class="sig-row"><span class="k">Abs. Momentum (SPY)</span><span class="v" style="color:'+absmCol+'">'+(ABSM&&isNum(ABSM.ret_252d_pct)?esc(ABSM.signal)+' ('+fmtS(ABSM.ret_252d_pct,1,'%')+')':'—')+'</span></div>' +
       '<div class="sig-row"><span class="k">Price &gt; MAs</span><span>'+maSummary+'</span></div>' +
       '<div class="sig-row"><span class="k">SPY vs 200d / 52w DD</span><span class="v">'+fmtS(spySt.pct_vs_sma200,1,'%')+' · '+fmtS(spySt.dd_52w_pct,1,'%')+'</span></div>' +
       '<div class="sig-row"><span class="k">Leadership &gt; 50d MA</span><span class="v">'+leadAbove+' / '+leadRatios.length+' ratios</span></div>' +
@@ -1027,6 +1070,7 @@ function renderOverview(){
       '<div class="sig-row"><span class="k">$BPNYA · ESBD</span><span class="v">'+(BL?esc(BL.state).toUpperCase():'—')+' · '+(EL?fmt(EL.value,1)+'%':'—')+'</span></div>' +
       '<div class="sig-row"><span class="k">ZBT EMA(10)</span><span class="v">'+fmt(mZbt.ema10_pct,1)+'%'+(mZbt.armed?' (ARMED)':'')+'</span></div>' +
       '<div class="sig-row"><span class="k">90% Up / Dn Vol (20d)</span><span class="v">'+(mV90.up_90_last_20d||0)+' Up · '+(mV90.down_90_last_20d||0)+' Dn</span></div>' +
+      '<div class="sig-row"><span class="k">NYSE NL · RSMA42</span><span class="v"><span style="color:'+nlwCol+'">'+(NLW?esc(NLW.status):'—')+'</span> · <span style="color:'+rsmaCol+'">'+(RSMA?esc(RSMA.status):'—')+'</span></span></div>' +
       '<div class="sig-row"><span class="k">Extreme Low Bands</span><span class="v" style="color:'+(darkGrn?'#34A853':'var(--muted)')+'">'+darkGrn+' of 30</span></div>' +
     '</div>' +
 
@@ -1250,6 +1294,72 @@ function renderOverview(){
       '<div class="card"><div class="name">ESBD ('+esc(EL.date)+')</div><div class="val">'+fmt(EL.value,2)+'%</div><div class="detail">'+fmt(EL.highs,0)+' highs − '+fmt(EL.lows,0)+' lows ÷ '+fmt(EL.issues,0)+' issues</div></div>' +
       '<div class="card"><div class="name">Fixed Signal</div><div class="val" style="font-size:19px">'+esc(EL.fixed)+'</div><div class="lastd">Minor &lt; −16.67% · Major &lt; −33.33%</div></div>' +
       '<div class="card"><div class="name">Statistical Signal</div><div class="val" style="font-size:19px">'+esc(EL.statistical)+'</div><div class="lastd">'+(S.building_history?S.n+' of 30 days stored':'mean '+fmt(S.mean,2)+'% · SD '+fmt(S.sd,2))+'</div></div>';
+  }
+
+  // Absolute Momentum (SPY 252d vs ^IRX)
+  if(ABSM && !ABSM.building_history && isNum(ABSM.ret_252d_pct)){
+    var alc = ABSM.last_cross ? ('last cross '+esc(ABSM.last_cross.date)+' ('+esc(ABSM.last_cross.from_state)+' → '+esc(ABSM.last_cross.to_state)+')') : 'no cross in the scored window';
+    el('absm-hero').innerHTML = '<div class="hero"><div class="hstate" style="color:'+absmCol+';font-size:32px">'+esc(ABSM.signal)+'</div>' +
+      '<div><div class="hinterp">'+esc(ABSM.headline)+'</div>' +
+      '<div class="hsub">Absolute Momentum (SPY) as of '+esc(ABSM.date)+' · '+alc+'</div>' +
+      '<div class="hbits">SPY 252d <b>'+fmtS(ABSM.ret_252d_pct,2,'%')+'</b> · ^IRX <b>'+fmt(ABSM.irx_pct,2)+'%</b> · Spread <b>'+fmtS(ABSM.spread_pp,2,'pp')+'</b> · SPY <b>$'+fmt(ABSM.spy_close,2)+'</b> · Scored days <b>'+fmt(ABSM.scored_days,0)+'</b> (LONG '+fmt(ABSM.long_days,0)+' / CASH '+fmt(ABSM.cash_days,0)+')</div></div></div>';
+    var ah = ABSM.history || [];
+    if(ah.length){
+      draw('absm-chart', [
+        {x:ah.map(function(r){return r.date;}), y:ah.map(function(r){return r.ret_252d_pct;}), mode:'lines', name:'SPY 252-day return (%)', line:{color:'#5B8DEF', width:2}},
+        {x:ah.map(function(r){return r.date;}), y:ah.map(function(r){return r.irx_pct;}), mode:'lines', name:'^IRX 13-week T-bill (%)', line:{color:'#E8B33D', dash:'dash', width:1.6}}
+      ], plotLayout('Absolute Momentum (SPY) — 252-Trading-Day Return vs ^IRX T-Bill Rate', '%', 320));
+    }
+    var acx = ABSM.crosses || [];
+    el('absm-crosses').innerHTML = tableHTML([{t:'Date'},{t:'From'},{t:'To'},{t:'SPY Close',c:'num'},{t:'SPY 252d %',c:'num'},{t:'^IRX %',c:'num'},{t:'Spread',c:'num'}],
+      acx.length ? acx.slice().reverse().map(function(r){
+        return '<tr><td class="date">'+esc(r.date)+'</td><td>'+esc(r.from_state)+'</td><td>'+pill(r.to_state, r.to_state==='LONG SPY'?'#34A853':'#E05252')+'</td>' +
+          '<td class="num">$'+fmt(r.spy_close,2)+'</td><td class="num">'+fmtS(r.ret_252d_pct,2,'%')+'</td><td class="num">'+fmt(r.irx_pct,2)+'%</td><td class="num">'+fmtS(r.spread_pp,2,'pp')+'</td></tr>';
+      }).join('') : '<tr><td colspan="7">No LONG SPY ↔ CASH crosses in the scored window.</td></tr>');
+  } else {
+    el('absm-hero').innerHTML = '<div class="card">No reading — waiting for 252 prior SPY closes and ^IRX.</div>';
+  }
+
+  // Bottom Signals — NYSE New Lows (left) & Nasdaq RSMA42 ^IXIC (right), side by side & NEVER combined
+  if(NLW && isNum(NLW.pct)){
+    var nlwSub = NLW.last_washout_date ? ('Last washout '+esc(NLW.last_washout_date)+' · Days since '+fmt(NLW.days_since_washout,0)) : 'No washout in stored history';
+    el('bs-nyse-hero').innerHTML = '<div class="hero" style="flex-direction:column;align-items:flex-start;gap:6px;min-height:132px">' +
+      '<div style="display:flex;align-items:center;gap:12px"><div class="hstate" style="color:'+nlwCol+';font-size:32px">'+esc(NLW.status)+'</div><div class="hinterp">'+esc(NLW.headline)+'</div></div>' +
+      '<div class="hsub">NYSE New Lows as of '+esc(NLW.date)+'</div>' +
+      '<div class="hbits">New lows <b>'+fmt(NLW.pct,2)+'%</b> of issues · Washout line <b>'+fmt(NLW.threshold_pct,0)+'%</b> · '+nlwSub+'</div></div>';
+    var nh = NLW.history || [];
+    if(nh.length){
+      var nlLay = plotLayout('NYSE 52-Week New Lows (% of WSJ Issues Traded)', '%', 290);
+      nlLay.shapes = [{type:'line', x0:nh[0].date, x1:nh[nh.length-1].date, y0:20, y1:20, line:{color:'#E05252', dash:'dash', width:1.4}}];
+      draw('bs-nyse-chart', [{
+        x:nh.map(function(r){return r.date;}), y:nh.map(function(r){return r.pct;}), type:'bar', name:'NYSE New Lows %',
+        marker:{color:nh.map(function(r){return r.washout?'#E8B33D':'#5B8DEF';})}
+      }], nlLay);
+    }
+  } else {
+    el('bs-nyse-hero').innerHTML = '<div class="card"><b>NYSE New Lows</b> — No reading — no WSJ Market Diary rows stored yet.</div>';
+  }
+
+  if(RSMA && !RSMA.building_history && isNum(RSMA.rsma42)){
+    var rlc = RSMA.last_cross ? ('last cross '+esc(RSMA.last_cross.date)+' ('+esc(RSMA.last_cross.from_state)+' → '+esc(RSMA.last_cross.to_state)+')') : 'no cross in the scored window';
+    el('bs-rsma-hero').innerHTML = '<div class="hero" style="flex-direction:column;align-items:flex-start;gap:6px;min-height:132px">' +
+      '<div style="display:flex;align-items:center;gap:12px"><div class="hstate" style="color:'+rsmaCol+';font-size:32px">'+esc(RSMA.status)+'</div><div class="hinterp">'+esc(RSMA.headline)+'</div></div>' +
+      '<div class="hsub">Nasdaq RSMA42 (^IXIC) as of '+esc(RSMA.date)+' · '+rlc+'</div>' +
+      '<div class="hbits">RSMA42 <b>'+fmt(RSMA.rsma42,4)+'</b> · Sell line <b>'+fmt(RSMA.sell_line,2)+'</b> · ^IXIC close <b>'+fmt(RSMA.close,2)+'</b> · Scored days <b>'+fmt(RSMA.scored_days,0)+'</b></div></div>';
+    var rh = RSMA.history || [];
+    if(rh.length){
+      var rLay = plotLayout('Nasdaq Composite (^IXIC) RSMA42 (42d MA ÷ 42d MA 210 Bars Ago)', 'Ratio', 290);
+      rLay.shapes = [
+        {type:'line', x0:rh[0].date, x1:rh[rh.length-1].date, y0:0.90, y1:0.90, line:{color:'#E05252', dash:'dash', width:1.4}},
+        {type:'line', x0:rh[0].date, x1:rh[rh.length-1].date, y0:1.00, y1:1.00, line:{color:'#687385', dash:'dot', width:1}}
+      ];
+      draw('bs-rsma-chart', [{
+        x:rh.map(function(r){return r.date;}), y:rh.map(function(r){return r.rsma42;}), mode:'lines', name:'Nasdaq RSMA42 (^IXIC)',
+        line:{color:'#34A853', width:1.9}
+      }], rLay);
+    }
+  } else {
+    el('bs-rsma-hero').innerHTML = '<div class="card"><b>Nasdaq RSMA42 (^IXIC)</b> — No reading — waiting for 252 ^IXIC closes.</div>';
   }
 
   // Signal Bands table

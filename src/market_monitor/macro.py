@@ -51,6 +51,17 @@ MACRO_YF_TICKERS: dict[str, str] = {
     "spy_m": "SPY",
     "qqq_m": "QQQ",
     "iwm_m": "IWM",
+    "ixic": "^IXIC",
+}
+
+# Per-series Yahoo fetch starts for timing indicators whose lookback requires
+# ~1 year of warmup before the standard 2024-12-02 window:
+#   - spy_m from 2023-11-30: 252 trading-day return starts 2024-12-02 (512 scored days through 2026-12-16)
+#   - ixic  from 2023-12-01: RSMA42 (42d MA / 42d MA lagged 210 bars) starts 2024-12-02 (512 scored days)
+# Isolated in `macro_series` so `prices` (source='yfinance') and the Top Gauge replay window stay untouched.
+MACRO_YF_STARTS: dict[str, str] = {
+    "spy_m": "2023-11-30",
+    "ixic": "2023-12-01",
 }
 
 # Tickers whose daily Volume is also stored for O'Neil Distribution Days.
@@ -624,6 +635,330 @@ def structural_trend_summary(macro_df: pd.DataFrame) -> list[dict]:
             "days_since_52w_high": days_since,
         })
     return out
+
+
+# ------------------------------------------ 8. Timing Indicators (User Spec)
+def absolute_momentum_spy(spy_close: pd.Series, irx_close: pd.Series,
+                          lookback: int = 252) -> dict:
+    """Gary Antonacci's Absolute Momentum (daily 252-bar SPY vs ^IRX T-bill rate).
+
+    - Trailing 252-trading-day unadjusted SPY return (%) vs Yahoo ^IRX (%) close.
+    - Yahoo quotes ^IRX directly in percent (e.g. 4.24 = 4.24%); no /100 adjustment
+      needed when comparing against percentage return (equivalent to decimal vs irx/100).
+    - Strictly ret_252d > tbill_rate -> LONG SPY; at or below -> CASH (exit to T-bills).
+    - Bond-market holidays use Yahoo's published carried ^IRX close as-is.
+    """
+    empty = {
+        "date": None, "signal": "No reading", "long_spy": None,
+        "headline": "No reading — waiting for 252 prior SPY closes and ^IRX",
+        "spy_close": None, "spy_prior_close": None, "prior_date": None,
+        "ret_252d_pct": None, "irx_pct": None, "spread_pp": None,
+        "scored_days": 0, "long_days": 0, "cash_days": 0,
+        "days_in_state": None, "last_cross": None, "crosses": [],
+        "building_history": True, "history": [],
+    }
+    if spy_close is None or irx_close is None or spy_close.empty or irx_close.empty:
+        return empty
+
+    s = pd.Series(spy_close).dropna().sort_index().astype(float)
+    irx = pd.Series(irx_close).dropna().sort_index().astype(float)
+    if len(s) <= lookback:
+        return empty
+
+    prior = s.shift(lookback)
+    prior_dates = pd.Series(s.index, index=s.index).shift(lookback)
+    valid_spy = (prior > EPS) & s.notna() & prior.notna()
+    ret_pct = ((s[valid_spy] / prior[valid_spy]) - 1.0) * 100.0
+
+    common = ret_pct.index.intersection(irx.index).sort_values()
+    if len(common) == 0:
+        return empty
+
+    hist = []
+    crosses = []
+    prev_state: str | None = None
+    last_flip_idx = 0
+    long_days = 0
+    cash_days = 0
+
+    for i, d in enumerate(common):
+        r_val = float(ret_pct.loc[d])
+        irx_val = float(irx.loc[d])
+        sp_val = r_val - irx_val
+        is_long = bool(r_val > irx_val + EPS)
+        sig = "LONG SPY" if is_long else "CASH"
+        if is_long:
+            long_days += 1
+        else:
+            cash_days += 1
+        sc = float(s.loc[d])
+        row = {
+            "date": str(pd.Timestamp(d).date()),
+            "spy_close": _f(sc, 2),
+            "ret_252d_pct": _f(r_val, 2),
+            "irx_pct": _f(irx_val, 2),
+            "spread_pp": _f(sp_val, 2),
+            "signal": sig,
+        }
+        hist.append(row)
+        if prev_state is not None and sig != prev_state:
+            crosses.append({
+                "date": row["date"],
+                "from_state": prev_state,
+                "to_state": sig,
+                "spy_close": row["spy_close"],
+                "ret_252d_pct": row["ret_252d_pct"],
+                "irx_pct": row["irx_pct"],
+                "spread_pp": row["spread_pp"],
+            })
+            last_flip_idx = i
+        prev_state = sig
+
+    last_d = common[-1]
+    last_row = hist[-1]
+    is_long_now = last_row["signal"] == "LONG SPY"
+    headline = (
+        "SPY 252-day return is above the 13-week T-bill rate — stay LONG SPY"
+        if is_long_now
+        else "SPY 252-day return is at or below the 13-week T-bill rate — exit to CASH (T-bills)"
+    )
+    p_dt = prior_dates.loc[last_d]
+    return {
+        "date": last_row["date"],
+        "signal": last_row["signal"],
+        "long_spy": is_long_now,
+        "headline": headline,
+        "spy_close": last_row["spy_close"],
+        "spy_prior_close": _f(prior.loc[last_d], 2),
+        "prior_date": None if pd.isna(p_dt) else str(pd.Timestamp(p_dt).date()),
+        "ret_252d_pct": last_row["ret_252d_pct"],
+        "irx_pct": last_row["irx_pct"],
+        "spread_pp": last_row["spread_pp"],
+        "scored_days": len(hist),
+        "long_days": long_days,
+        "cash_days": cash_days,
+        "days_in_state": (len(hist) - 1) - last_flip_idx if crosses else len(hist),
+        "last_cross": crosses[-1] if crosses else None,
+        "crosses": crosses,
+        "building_history": False,
+        "history": hist,
+    }
+
+
+def nyse_new_lows_washout(new_lows: pd.Series, issues_traded: pd.Series,
+                          threshold_pct: float = 20.0,
+                          trading_dates: pd.DatetimeIndex | None = None) -> dict:
+    """Shrewd'm NYSE New Lows washout gauge (WSJ Market Diary denominator).
+
+    - Percent = (nyse_new_lows / nyse_issues_traded) * 100.
+    - Strictly > 20.0% -> WASHOUT (bottom warning, not a bottom call).
+    - <= 20.0% -> OK (no washout).
+    - Unrelated to Nasdaq RSMA42; never combined into one signal.
+    """
+    empty = {
+        "date": None, "status": "No reading", "washout": None,
+        "headline": "No reading — no WSJ Market Diary rows stored yet",
+        "lows": None, "issues": None, "pct": None,
+        "threshold_pct": threshold_pct,
+        "last_washout_date": None, "days_since_washout": None,
+        "washout_count": 0, "scored_days": 0,
+        "washout_days": [], "history": [],
+    }
+    if new_lows is None or issues_traded is None or new_lows.empty or issues_traded.empty:
+        return empty
+
+    nl = pd.Series(new_lows).dropna().sort_index().astype(float)
+    iss = pd.Series(issues_traded).dropna().sort_index().astype(float)
+    common = nl.index.intersection(iss.index).sort_values()
+    if len(common) == 0:
+        return empty
+
+    hist = []
+    washouts = []
+    last_w_idx: int | None = None
+    last_w_dt: pd.Timestamp | None = None
+
+    for i, d in enumerate(common):
+        l_val = float(nl.loc[d])
+        i_val = float(iss.loc[d])
+        if i_val <= EPS or l_val < 0:
+            continue
+        pct = (l_val / i_val) * 100.0
+        is_w = bool(pct > threshold_pct + EPS)
+        d_str = str(pd.Timestamp(d).date())
+        rec = {
+            "date": d_str,
+            "lows": int(round(l_val)),
+            "issues": int(round(i_val)),
+            "pct": _f(pct, 2),
+            "washout": is_w,
+        }
+        hist.append(rec)
+        if is_w:
+            last_w_idx = len(hist) - 1
+            last_w_dt = pd.Timestamp(d)
+            washouts.append({
+                "date": d_str, "lows": rec["lows"],
+                "issues": rec["issues"], "pct": rec["pct"],
+            })
+
+    if not hist:
+        return empty
+
+    last = hist[-1]
+    last_dt = pd.Timestamp(last["date"])
+    days_since: int | None = None
+    if last_w_dt is not None:
+        if last_w_dt == last_dt:
+            days_since = 0
+        elif trading_dates is not None and len(trading_dates) > 0:
+            td = pd.DatetimeIndex(trading_dates).sort_values().unique()
+            between = td[(td > last_w_dt) & (td <= last_dt)]
+            days_since = int(len(between)) if len(between) > 0 else (len(hist) - 1) - int(last_w_idx)
+        else:
+            days_since = (len(hist) - 1) - int(last_w_idx)
+
+    is_w_now = bool(last["washout"])
+    status = "WASHOUT" if is_w_now else "OK"
+    headline = (
+        "Washout — new lows are above the 20% bottom-warning line"
+        if is_w_now
+        else "No washout — new lows are below the 20% bottom-warning line"
+    )
+    return {
+        "date": last["date"],
+        "status": status,
+        "washout": is_w_now,
+        "headline": headline,
+        "lows": last["lows"],
+        "issues": last["issues"],
+        "pct": last["pct"],
+        "threshold_pct": threshold_pct,
+        "last_washout_date": washouts[-1]["date"] if washouts else None,
+        "days_since_washout": days_since,
+        "washout_count": len(washouts),
+        "scored_days": len(hist),
+        "washout_days": washouts,
+        "history": hist,
+    }
+
+
+def nasdaq_rsma42(ixic_close: pd.Series, ma_window: int = 42,
+                  lag_bars: int = 210, sell_line: float = 0.90) -> dict:
+    """Shrewd'm Nasdaq RSMA42 trend exit gauge on ^IXIC (Nasdaq Composite).
+
+    - RSMA42 = SMA42(close) / SMA42(close).shift(210)
+      (average of latest 42 trading days divided by average of the 42 trading days
+      ending 210 bars ago).
+    - Below 0.90 -> CASH (sell to cash); at or above 0.90 -> IN (stay invested).
+    - Unrelated to NYSE New Lows; never combined into one signal.
+    """
+    empty = {
+        "date": None, "status": "No reading", "in_market": None,
+        "headline": "No reading — waiting for 252 ^IXIC closes",
+        "rsma42": None, "sell_line": sell_line, "close": None,
+        "sma42": None, "sma42_lag": None,
+        "scored_days": 0, "last_cross": None, "crosses": [],
+        "building_history": True, "history": [],
+    }
+    if ixic_close is None or ixic_close.empty:
+        return empty
+
+    s = pd.Series(ixic_close).dropna().sort_index().astype(float)
+    if len(s) < ma_window + lag_bars:
+        return empty
+
+    sma42 = s.rolling(ma_window, min_periods=ma_window).mean()
+    sma42_lag = sma42.shift(lag_bars)
+    valid = sma42.notna() & sma42_lag.notna() & (sma42_lag > EPS)
+    ratio = (sma42[valid] / sma42_lag[valid]).sort_index()
+    if ratio.empty:
+        return empty
+
+    hist = []
+    crosses = []
+    prev_state: str | None = None
+    for d in ratio.index:
+        rv = float(ratio.loc[d])
+        cv = float(s.loc[d])
+        is_in = bool(rv >= sell_line - EPS)
+        st = "IN" if is_in else "CASH"
+        row = {
+            "date": str(pd.Timestamp(d).date()),
+            "close": _f(cv, 2),
+            "sma42": _f(sma42.loc[d], 2),
+            "sma42_lag": _f(sma42_lag.loc[d], 2),
+            "rsma42": _f(rv, 4),
+            "status": st,
+        }
+        hist.append(row)
+        if prev_state is not None and st != prev_state:
+            crosses.append({
+                "date": row["date"],
+                "from_state": prev_state,
+                "to_state": st,
+                "rsma42": row["rsma42"],
+                "close": row["close"],
+            })
+        prev_state = st
+
+    last = hist[-1]
+    is_in_now = last["status"] == "IN"
+    headline = (
+        "RSMA42 at or above 0.90 — stay invested in the Nasdaq"
+        if is_in_now
+        else "RSMA42 below 0.90 — recent 42-day average is >10% below a year ago (sell to cash)"
+    )
+    return {
+        "date": last["date"],
+        "status": last["status"],
+        "in_market": is_in_now,
+        "headline": headline,
+        "rsma42": last["rsma42"],
+        "sell_line": sell_line,
+        "close": last["close"],
+        "sma42": last["sma42"],
+        "sma42_lag": last["sma42_lag"],
+        "scored_days": len(hist),
+        "last_cross": crosses[-1] if crosses else None,
+        "crosses": crosses,
+        "building_history": False,
+        "history": hist,
+    }
+
+
+def build_timing_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
+                         closes: pd.DataFrame) -> dict:
+    """Assemble strict-JSON-ready timing gauges (Absolute Momentum + Bottom Signals).
+
+    None of these are workbook series: none has a workbook band and none enters
+    band_status. NYSE New Lows and Nasdaq RSMA42 are kept strictly separate.
+    """
+    mdf = load_macro_frame(conn)
+    spy_m = _col(mdf, "spy_m")
+    spy_fallback = (
+        closes["spy_close"].dropna().sort_index()
+        if (not closes.empty and "spy_close" in closes.columns)
+        else pd.Series(dtype=float)
+    )
+    spy_for_mom = spy_m if len(spy_m) > len(spy_fallback) else spy_fallback
+    irx_s = (
+        closes["irx_close"].dropna().sort_index()
+        if (not closes.empty and "irx_close" in closes.columns)
+        else pd.Series(dtype=float)
+    )
+    ixic_s = _col(mdf, "ixic")
+    lows_s = obs["nyse_new_lows"].dropna() if "nyse_new_lows" in obs.columns else pd.Series(dtype=float)
+    iss_s = obs["nyse_issues_traded"].dropna() if "nyse_issues_traded" in obs.columns else pd.Series(dtype=float)
+    cal = spy_for_mom.index if not spy_for_mom.empty else None
+
+    return {
+        "abs_momentum": absolute_momentum_spy(spy_for_mom, irx_s),
+        "bottom_signals": {
+            "nyse_new_lows": nyse_new_lows_washout(lows_s, iss_s, trading_dates=cal),
+            "nasdaq_rsma42": nasdaq_rsma42(ixic_s),
+        },
+    }
 
 
 # --------------------------------------------------- Unified Payload Builder

@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from market_monitor import dashboard_data as dd  # noqa: E402
 from market_monitor.calcs import BCC_INTERPRETATIONS, sma_workbook, wma  # noqa: E402
 from market_monitor.indicators import INDICATORS  # noqa: E402
-from market_monitor.macro import build_macro_payload  # noqa: E402
+from market_monitor.macro import build_macro_payload, build_timing_payload  # noqa: E402
 
 st.set_page_config(
     page_title="Shiny's Market Monitor — Macro Dashboard",
@@ -109,8 +109,9 @@ def load_all():
     coverage = dd.data_coverage(obs)
     vf = dd.vix_frame(conn)
     macro = build_macro_payload(conn, obs, closes)
+    timing = build_timing_payload(conn, obs, closes)
     conn.close()
-    return obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro
+    return obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro, timing
 
 
 @st.cache_data(ttl=300)
@@ -206,7 +207,7 @@ def fmt_sign(v, nd=2, suffix=""):
 
 
 # ---------------------------------------------------------------- pages
-def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro):
+def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
     last = dd.latest_date(obs)
     stale = dd.staleness(obs)
     price_date = closes.dropna(how="all").index.max()
@@ -261,9 +262,19 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro):
     m_spy_d = m_dist.get("SPY", {})
     m_qqq_d = m_dist.get("QQQ", {})
     m_struct = {r["ticker"]: r for r in macro.get("structural", [])}
+    absm = timing.get("abs_momentum", {})
+    bsig = timing.get("bottom_signals", {})
+    nl_w = bsig.get("nyse_new_lows", {})
+    rsma = bsig.get("nasdaq_rsma42", {})
 
     # --- Active Highlights Strip (pure facts, zero composite score)
     alerts = []
+    if absm.get("long_spy") is False:
+        alerts.append(pill_html(f"ABS MOMENTUM (SPY): CASH ({fmt_sign(absm.get('spread_pp'),2,'pp')})", "#E05252"))
+    if nl_w.get("washout") is True:
+        alerts.append(pill_html(f"NYSE NEW LOWS WASHOUT ({fmt(nl_w.get('pct'),2)}%)", "#E8B33D"))
+    if rsma.get("in_market") is False:
+        alerts.append(pill_html(f"NASDAQ RSMA42: CASH ({fmt(rsma.get('rsma42'),4)})", "#E05252"))
     if not tg["building_history"] and tg["firing"]:
         alerts.append(pill_html("TOP GAUGE FIRING", "#E05252"))
     if not hb["building_history"] and hb["status"] != "INACTIVE":
@@ -345,10 +356,15 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro):
     oas_col = "#34A853" if (m_oas.get("bps") is not None and m_oas["bps"] < 350) else ("#E8B33D" if (m_oas.get("bps") is not None and m_oas["bps"] < 600) else "#E05252")
     fed_liq = m_liq.get("fed_liquidity", {})
 
+    absm_col = "#34A853" if absm.get("long_spy") is True else ("#E05252" if absm.get("long_spy") is False else "#9AA0A6")
+    nlw_col = "#E8B33D" if nl_w.get("washout") is True else ("#34A853" if nl_w.get("washout") is False else "#9AA0A6")
+    rsma_col = "#34A853" if rsma.get("in_market") is True else ("#E05252" if rsma.get("in_market") is False else "#9AA0A6")
+
     ck = st.columns(4)
     ck[0].markdown(
         "<div class='hg-cockpit-card'><div class='hg-cockpit-title'>Trend &amp; Structure</div>"
         f"<div class='hg-row'><span class='k'>Bear Catcher (BCC)</span><span class='v' style='color:{bcc_col}'>{bcc['bcc'] if bcc['bcc'] is not None else '—'} / 7</span></div>"
+        f"<div class='hg-row'><span class='k'>Abs. Momentum (SPY)</span><span class='v' style='color:{absm_col}'>{absm.get('signal','—')} ({fmt_sign(absm.get('ret_252d_pct'),1,'%')} vs {fmt(absm.get('irx_pct'),2)}%)</span></div>"
         f"<div class='hg-row'><span class='k'>QQQ / SPY / IWM &gt; MAs</span><span class='v'>{ma_counts['QQQ']}/6 · {ma_counts['SPY']}/6 · {ma_counts['IWM']}/6</span></div>"
         f"<div class='hg-row'><span class='k'>SPY vs 200d / 52w DD</span><span class='v'>{fmt_sign(spy_st.get('pct_vs_sma200'),1,'%')} · {fmt_sign(spy_st.get('dd_52w_pct'),1,'%')}</span></div>"
         f"<div class='hg-row'><span class='k'>$NAHL vs WMA9</span><span class='v' style='color:{'#34A853' if nl['bullish'] else '#E05252'}'>{'BULLISH' if nl['bullish'] else ('BEARISH' if nl['bullish'] is False else '—')}</span></div>"
@@ -371,6 +387,7 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro):
         f"<div class='hg-row'><span class='k'>$BPNYA · ESBD</span><span class='v'>{bl['state'].upper() if bl['close'] is not None else '—'} · {fmt(esbd['value'],1)}%</span></div>"
         f"<div class='hg-row'><span class='k'>ZBT EMA(10)</span><span class='v'>{fmt(m_zbt.get('ema10_pct'),1)}%{' (ARMED)' if m_zbt.get('armed') else ''}</span></div>"
         f"<div class='hg-row'><span class='k'>90% Up / Dn Vol (20d)</span><span class='v'>{m_v90.get('up_90_last_20d',0)} Up · {m_v90.get('down_90_last_20d',0)} Dn</span></div>"
+        f"<div class='hg-row'><span class='k'>NYSE NL · RSMA42</span><span class='v'><span style='color:{nlw_col}'>{nl_w.get('status','—')}</span> · <span style='color:{rsma_col}'>{rsma.get('status','—')}</span></span></div>"
         f"<div class='hg-row'><span class='k'>Extreme Low Bands</span><span class='v'>{dark_grn_n} / 30</span></div>"
         "</div>",
         unsafe_allow_html=True,
@@ -723,6 +740,129 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro):
         ecols[0].metric(f"ESBD ({esbd['date'].strftime('%Y-%m-%d')})", f"{esbd['value']:+.2f}%")
         ecols[1].metric("Original (fixed)", esbd["fixed"])
         ecols[2].metric("Current (statistical)", esbd["statistical"])
+
+    # --- 1. Absolute Momentum (SPY) — 252-day return vs ^IRX T-bill rate
+    st.subheader("Absolute Momentum (SPY) — 252-day return vs the T-bill rate")
+    st.caption(
+        "Gary Antonacci's absolute momentum (daily 252-bar SPY return vs ^IRX 13-week T-bill yield, unadjusted Yahoo closes). "
+        "Return strictly above ^IRX = LONG SPY; at or below = CASH (exit to T-bills, not a short). Not a workbook band."
+    )
+    if absm.get("building_history") or absm.get("ret_252d_pct") is None:
+        st.write("No reading — waiting for 252 prior SPY closes and ^IRX.")
+    else:
+        _lc = absm.get("last_cross")
+        _lc_txt = (
+            f"last cross {_lc['date']} ({_lc['from_state']} → {_lc['to_state']})"
+            if _lc else "no cross in the scored window"
+        )
+        st.markdown(
+            f"<div class='hg-hero'><div class='hg-hero-val' style='color:{absm_col};font-size:32px'>{absm['signal']}</div>"
+            f"<div><div style='font-size:16px;font-weight:700'>{absm['headline']}</div>"
+            f"<div style='color:#9AA4B2;font-size:13px'>Absolute Momentum (SPY) as of {absm['date']} · {_lc_txt}</div>"
+            f"<div style='color:#E8EAED;font-size:13px;margin-top:4px;font-family:monospace'>"
+            f"SPY 252d {absm['ret_252d_pct']:+.2f}% · ^IRX {absm['irx_pct']:.2f}% · "
+            f"Spread {absm['spread_pp']:+.2f}pp · SPY ${absm['spy_close']:,.2f} · "
+            f"Scored days {absm['scored_days']} (LONG {absm['long_days']} / CASH {absm['cash_days']})</div></div></div>",
+            unsafe_allow_html=True,
+        )
+        _ah = absm.get("history") or []
+        if _ah:
+            _adf = pd.DataFrame(_ah)
+            _adf["date"] = pd.to_datetime(_adf["date"])
+            _afig = go.Figure()
+            _afig.add_trace(go.Scatter(
+                x=_adf["date"], y=_adf["ret_252d_pct"], mode="lines",
+                name="SPY 252-day return (%)", line=dict(color="#5B8DEF", width=2),
+            ))
+            _afig.add_trace(go.Scatter(
+                x=_adf["date"], y=_adf["irx_pct"], mode="lines",
+                name="^IRX 13-week T-bill (%)", line=dict(color="#E8B33D", dash="dash", width=1.6),
+            ))
+            _style_fig(_afig, "Absolute Momentum (SPY) — 252-Trading-Day Return vs ^IRX T-Bill Rate", y_title="%", height=320)
+            st.plotly_chart(_afig, width="stretch")
+        with st.expander(f"Absolute Momentum Cross History ({len(absm.get('crosses') or [])} crosses in scored window)"):
+            _cx = absm.get("crosses") or []
+            if _cx:
+                st.dataframe(pd.DataFrame(list(reversed(_cx))), width="stretch", hide_index=True)
+            else:
+                st.caption("No LONG SPY ↔ CASH crosses in the scored window.")
+
+    # --- 2. Bottom Signals — NYSE washout and Nasdaq trend exit (side by side, NEVER combined)
+    st.subheader("Bottom Signals — NYSE washout and Nasdaq trend exit")
+    st.caption(
+        "Two unrelated gauges from the Shrewd'm Mechanical Investing board, shown side by side and never combined into one signal. "
+        "NYSE New Lows is a contrarian washout warning (>20% of WSJ issues traded); Nasdaq RSMA42 (^IXIC) is a trend exit to cash (<0.90). "
+        "Neither is a workbook band."
+    )
+    bs_left, bs_right = st.columns(2)
+    with bs_left:
+        if nl_w.get("pct") is None:
+            st.write("**NYSE New Lows** — No reading — no WSJ Market Diary rows stored yet.")
+        else:
+            _lw_txt = (
+                f"Last washout {nl_w['last_washout_date']} · Days since {nl_w['days_since_washout']}"
+                if nl_w.get("last_washout_date") else "No washout in stored history"
+            )
+            st.markdown(
+                f"<div class='hg-hero' style='flex-direction:column;align-items:flex-start;gap:6px'>"
+                f"<div style='display:flex;align-items:center;gap:12px'>"
+                f"<div class='hg-hero-val' style='color:{nlw_col};font-size:32px'>{nl_w['status']}</div>"
+                f"<div style='font-size:15px;font-weight:700'>{nl_w['headline']}</div></div>"
+                f"<div style='color:#9AA4B2;font-size:12.5px'>NYSE New Lows as of {nl_w['date']}</div>"
+                f"<div style='color:#E8EAED;font-size:12.5px;font-family:monospace'>"
+                f"New lows {nl_w['pct']:.2f}% of issues · Washout line {nl_w['threshold_pct']:.0f}% · {_lw_txt}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+            _nh = nl_w.get("history") or []
+            if _nh:
+                _ndf = pd.DataFrame(_nh)
+                _ndf["date"] = pd.to_datetime(_ndf["date"])
+                _nfig = go.Figure()
+                _nfig.add_trace(go.Bar(
+                    x=_ndf["date"], y=_ndf["pct"], name="NYSE New Lows %",
+                    marker_color=["#E8B33D" if w else "#5B8DEF" for w in _ndf["washout"]],
+                ))
+                _nfig.add_hline(y=20.0, line_dash="dash", line_color="#E05252",
+                                annotation_text="Washout 20%", annotation_position="right")
+                _style_fig(_nfig, "NYSE 52-Week New Lows (% of WSJ Issues Traded)", y_title="%", height=290)
+                st.plotly_chart(_nfig, width="stretch")
+
+    with bs_right:
+        if rsma.get("building_history") or rsma.get("rsma42") is None:
+            st.write("**Nasdaq RSMA42 (^IXIC)** — No reading — waiting for 252 ^IXIC closes.")
+        else:
+            _rc = rsma.get("last_cross")
+            _rc_txt = (
+                f"last cross {_rc['date']} ({_rc['from_state']} → {_rc['to_state']})"
+                if _rc else "no cross in the scored window"
+            )
+            st.markdown(
+                f"<div class='hg-hero' style='flex-direction:column;align-items:flex-start;gap:6px'>"
+                f"<div style='display:flex;align-items:center;gap:12px'>"
+                f"<div class='hg-hero-val' style='color:{rsma_col};font-size:32px'>{rsma['status']}</div>"
+                f"<div style='font-size:15px;font-weight:700'>{rsma['headline']}</div></div>"
+                f"<div style='color:#9AA4B2;font-size:12.5px'>Nasdaq RSMA42 (^IXIC) as of {rsma['date']} · {_rc_txt}</div>"
+                f"<div style='color:#E8EAED;font-size:12.5px;font-family:monospace'>"
+                f"RSMA42 {rsma['rsma42']:.4f} · Sell line {rsma['sell_line']:.2f} · "
+                f"^IXIC close {rsma['close']:,.2f} · Scored days {rsma['scored_days']}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+            _rh = rsma.get("history") or []
+            if _rh:
+                _rdf = pd.DataFrame(_rh)
+                _rdf["date"] = pd.to_datetime(_rdf["date"])
+                _rfig = go.Figure()
+                _rfig.add_trace(go.Scatter(
+                    x=_rdf["date"], y=_rdf["rsma42"], mode="lines",
+                    name="Nasdaq RSMA42 (^IXIC)", line=dict(color="#34A853", width=1.9),
+                ))
+                _rfig.add_hline(y=0.90, line_dash="dash", line_color="#E05252",
+                                annotation_text="Sell line 0.90", annotation_position="right")
+                _rfig.add_hline(y=1.00, line_dash="dot", line_color="#687385")
+                _style_fig(_rfig, "Nasdaq Composite (^IXIC) RSMA42 (42d MA ÷ 42d MA 210 Bars Ago)", y_title="Ratio", height=290)
+                st.plotly_chart(_rfig, width="stretch")
 
     # --- VIX 20y episodes
     with st.expander("VIX Capitulation — 20-Year Episode Tables & Bullish Triggers"):
@@ -1244,7 +1384,7 @@ def page_explorer(obs, coverage):
 # ---------------------------------------------------------------- shell
 def main():
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-    obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro = load_all()
+    obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro, timing = load_all()
 
     st.sidebar.title("Shiny's Market Monitor")
     page = st.sidebar.radio("Section", PAGES)
@@ -1291,7 +1431,7 @@ def main():
     st.title("Shiny's Market Monitor — Macro & Regime")
 
     if page == "Market Overview":
-        page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro)
+        page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing)
     elif page == "Macro & Regime":
         page_macro_regime(macro)
     elif page == "Market Breadth":

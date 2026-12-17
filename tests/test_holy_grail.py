@@ -69,6 +69,20 @@ def test_build_html_strict_json_and_all_sections(tmp_path):
     leaders = [r["label"] for r in embedded["macro"]["leadership"]["ratios"]]
     assert leaders == ["XLY / XLP", "SMH / SPY", "XLK / XLU", "SPHB / SPLV", "IWM / SPY"]
 
+    # Timing Indicators (Absolute Momentum + Bottom Signals) present in HTML & JSON,
+    # and NEVER in the 30-row workbook band_status table
+    for dom_id in ("absm-hero", "absm-chart", "bs-nyse-hero", "bs-rsma-hero"):
+        assert f'id="{dom_id}"' in text
+    assert "abs_momentum" in embedded
+    assert embedded["abs_momentum"]["signal"] in ("LONG SPY", "CASH")
+    assert "bottom_signals" in embedded
+    assert embedded["bottom_signals"]["nyse_new_lows"]["status"] in ("OK", "WASHOUT")
+    assert embedded["bottom_signals"]["nasdaq_rsma42"]["status"] in ("IN", "CASH")
+    assert len(embedded["band_status"]) == 30
+    band_codes = {r["code"] for r in embedded["band_status"]}
+    for non_band in ("abs_momentum", "nyse_new_lows", "nasdaq_rsma42", "ixic"):
+        assert non_band not in band_codes
+
 
 def test_build_html_rejects_non_strict_json(tmp_path):
     bad = tmp_path / "bad.json"

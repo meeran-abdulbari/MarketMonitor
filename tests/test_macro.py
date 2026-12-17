@@ -244,3 +244,112 @@ def test_live_db_build_macro_payload_strict_json():
     assert payload["credit"]["hy_oas"]["bps"] is not None
     assert payload["liquidity_rates"]["fed_liquidity"]["net_bn"] is not None
     assert len(payload["structural"]) == 3
+
+
+# ------------------------------------ 8. Timing Indicators (User Additions)
+def test_absolute_momentum_spy_boundaries_and_crosses():
+    # Empty & too-short series return building_history=True
+    empty = macro.absolute_momentum_spy(pd.Series(dtype=float), pd.Series(dtype=float))
+    assert empty["signal"] == "No reading" and empty["building_history"] is True
+
+    idx = _bidx(260)
+    # First 252 bars at 100.0; then:
+    #   bar 252: 104.24 -> +4.24% == ^IRX 4.24% -> CASH (at or below)
+    #   bar 253: 105.00 -> +5.00% >  ^IRX 4.24% -> LONG SPY (cross!)
+    #   bar 254: 103.00 -> +3.00% <= ^IRX 4.24% -> CASH (cross!)
+    prices = [100.0] * 260
+    prices[252] = 104.24
+    prices[253] = 105.00
+    prices[254] = 103.00
+    for j in range(255, 260):
+        prices[j] = 102.00
+    spy_s = pd.Series(prices, index=idx)
+    irx_s = pd.Series([4.24] * 260, index=idx)
+
+    res = macro.absolute_momentum_spy(spy_s, irx_s)
+    assert res["building_history"] is False
+    assert res["scored_days"] == 8
+    assert res["history"][0]["signal"] == "CASH"      # exact tie at 4.24% => CASH
+    assert res["history"][1]["signal"] == "LONG SPY"  # 5.00% > 4.24% => LONG SPY
+    assert res["history"][2]["signal"] == "CASH"      # 3.00% <= 4.24% => CASH
+    assert res["signal"] == "CASH"
+    assert res["long_spy"] is False
+    assert res["ret_252d_pct"] == pytest.approx(2.00, abs=0.01)
+    assert res["irx_pct"] == pytest.approx(4.24, abs=0.01)
+    assert res["spread_pp"] == pytest.approx(-2.24, abs=0.01)
+    assert res["long_days"] == 1
+    assert res["cash_days"] == 7
+    assert len(res["crosses"]) == 2
+    assert res["crosses"][0]["to_state"] == "LONG SPY"
+    assert res["crosses"][1]["to_state"] == "CASH"
+
+
+def test_nyse_new_lows_washout_strict_threshold_and_days_since():
+    empty = macro.nyse_new_lows_washout(pd.Series(dtype=float), pd.Series(dtype=float))
+    assert empty["status"] == "No reading" and empty["pct"] is None
+
+    idx = _bidx(10)
+    issues = pd.Series([1000.0] * 10, index=idx)
+    # Day 2: exactly 200/1000 = 20.0% -> NOT washout (must be strictly > 20%)
+    # Day 4: 201/1000 = 20.1% -> WASHOUT
+    # Day 9 (latest): 166/1000 = 16.6% -> OK, 5 trading days since day 4
+    lows = pd.Series([50.0, 100.0, 200.0, 150.0, 201.0, 120.0, 90.0, 80.0, 110.0, 166.0], index=idx)
+    res = macro.nyse_new_lows_washout(lows, issues, trading_dates=idx)
+    assert res["status"] == "OK"
+    assert res["washout"] is False
+    assert res["pct"] == pytest.approx(16.60, abs=0.01)
+    assert res["washout_count"] == 1
+    assert res["last_washout_date"] == str(idx[4].date())
+    assert res["days_since_washout"] == 5
+    assert res["history"][2]["washout"] is False  # exact 20.0% is NOT washout
+    assert res["history"][4]["washout"] is True   # 20.1% IS washout
+
+
+def test_nasdaq_rsma42_exact_math_and_sell_line():
+    empty = macro.nasdaq_rsma42(pd.Series(dtype=float))
+    assert empty["status"] == "No reading" and empty["building_history"] is True
+
+    # Construct 255 sessions:
+    # First 210 bars = 100.0 -> SMA42 at bar 41..209 = 100.0
+    # Next 42 bars (210..251) = 90.0 -> SMA42 at bar 251 = 90.0 -> ratio = 0.9000 -> IN (at or above 0.90)
+    # Bar 252 = 85.0 -> SMA42 drops below 90.0 -> ratio < 0.90 -> CASH (cross!)
+    idx = _bidx(253)
+    vals = [100.0] * 210 + [90.0] * 42 + [85.0]
+    res = macro.nasdaq_rsma42(pd.Series(vals, index=idx))
+    assert res["building_history"] is False
+    assert res["scored_days"] == 2
+    assert res["history"][0]["rsma42"] == pytest.approx(0.9000, abs=1e-4)
+    assert res["history"][0]["status"] == "IN"     # exact 0.90 stays IN
+    assert res["history"][1]["status"] == "CASH"   # below 0.90 sells to CASH
+    assert res["status"] == "CASH"
+    assert res["in_market"] is False
+    assert len(res["crosses"]) == 1
+    assert res["crosses"][0]["from_state"] == "IN"
+    assert res["crosses"][0]["to_state"] == "CASH"
+
+
+def test_live_db_build_timing_payload_strict_json():
+    db_path = ROOT / "data" / "market_monitor.db"
+    if not db_path.exists():
+        pytest.skip("local DB not present")
+    conn = store.connect(db_path)
+    try:
+        obs = dd.observations(conn)
+        closes = dd.yf_closes(conn)
+        timing = macro.build_timing_payload(conn, obs, closes)
+    finally:
+        conn.close()
+
+    raw = json.dumps(timing, allow_nan=False)
+    assert "NaN" not in raw and "Infinity" not in raw
+    am = timing["abs_momentum"]
+    bs = timing["bottom_signals"]
+    assert am["signal"] in ("LONG SPY", "CASH")
+    assert am["scored_days"] >= 500
+    assert bs["nyse_new_lows"]["status"] in ("OK", "WASHOUT")
+    assert bs["nyse_new_lows"]["last_washout_date"] == "2026-11-20"
+    assert bs["nasdaq_rsma42"]["status"] in ("IN", "CASH")
+    assert bs["nasdaq_rsma42"]["scored_days"] >= 500
+    # Verify exact Oct 30, 2026 benchmark cited by user (^IXIC ~ 1.15)
+    by_date = {r["date"]: r["rsma42"] for r in bs["nasdaq_rsma42"]["history"]}
+    assert by_date["2026-10-30"] == pytest.approx(1.15, abs=0.01)

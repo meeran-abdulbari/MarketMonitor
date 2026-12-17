@@ -34,6 +34,7 @@ from market_monitor import store  # noqa: E402
 from market_monitor.macro import (  # noqa: E402
     MACRO_FRED_SERIES,
     MACRO_VOLUME_SERIES,
+    MACRO_YF_STARTS,
     MACRO_YF_TICKERS,
 )
 
@@ -49,8 +50,9 @@ def fetch_yahoo_macro(start: str = YF_START) -> tuple[list[tuple], list[str]]:
     vol_by_ticker = {tk: code for code, tk in MACRO_VOLUME_SERIES.items()}
 
     for code, ticker in MACRO_YF_TICKERS.items():
+        ticker_start = MACRO_YF_STARTS.get(code, start)
         try:
-            hist = yf.Ticker(ticker).history(start=start, auto_adjust=False)
+            hist = yf.Ticker(ticker).history(start=ticker_start, auto_adjust=False)
         except Exception as exc:
             warnings.append(f"Yahoo {ticker} ({code}) failed: {exc}")
             continue

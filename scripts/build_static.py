@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from market_monitor import dashboard_data as dd  # noqa: E402
 from market_monitor.calcs import BCC_INTERPRETATIONS, sma_workbook  # noqa: E402
 from market_monitor.indicators import INDICATORS  # noqa: E402
-from market_monitor.macro import build_macro_payload  # noqa: E402
+from market_monitor.macro import build_macro_payload, build_timing_payload  # noqa: E402
 
 OUT = ROOT / "dashboard" / "static_data.json"
 
@@ -708,6 +708,13 @@ def main() -> Path:
     # --- Macro & Regime pack (credit, leadership, vol/chop/corr, liquidity,
     # thrusts, distribution days, structural trend) ---
     data["macro"] = build_macro_payload(conn, obs, closes)
+
+    # --- Timing Indicators (user-specified, not workbook bands) ---
+    # 1. Absolute Momentum (SPY 252d return vs ^IRX T-bill rate)
+    # 2. Bottom Signals (NYSE New Lows washout & Nasdaq RSMA42 ^IXIC — side by side, never combined)
+    timing = build_timing_payload(conn, obs, closes)
+    data["abs_momentum"] = timing["abs_momentum"]
+    data["bottom_signals"] = timing["bottom_signals"]
 
     # --- full history (for Historical Analysis + Data Explorer) ---
     # Exclude TQQQ position-log columns from public export.
