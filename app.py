@@ -1,4 +1,4 @@
-"""Shiny's Market Monitor — Holy Grail Macro & Breadth Command Center.
+"""Meeran's Market Monitor — Quantitative Macro & Regime Terminal.
 
 Faithful to the workbook and docs/STATIC_BUILD_SPEC.md:
 - Daily breadth/sentiment log with the workbook's conditional-formatting bands.
@@ -36,7 +36,7 @@ from market_monitor.indicators import INDICATORS  # noqa: E402
 from market_monitor.macro import build_daily_changes, build_macro_payload, build_timing_payload  # noqa: E402
 
 st.set_page_config(
-    page_title="Shiny's Market Monitor — Macro Dashboard",
+    page_title="Meeran's Market Monitor — Quant Terminal",
     layout="wide",
     page_icon="📈",
     initial_sidebar_state="expanded",
@@ -52,45 +52,55 @@ PAGES = [
     "Data Explorer",
 ]
 DARK = "plotly_dark"
-PALETTE = ["#5B8DEF", "#34A853", "#E8B33D", "#E05252", "#B07FE8", "#4ECDC4", "#F08C4A"]
+PALETTE = ["#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#A78BFA", "#06B6D4", "#F97316"]
+GRID_RGBA = "rgba(148,163,184,0.08)"
+SLATE_BAR = "rgba(100,116,139,0.42)"
 
 CUSTOM_CSS = """
 <style>
-  .block-container { padding-top: 1.2rem; padding-bottom: 2.5rem; }
-  [data-testid="stMetricValue"] { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+  html, body, [class*="css"] {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .block-container { padding-top: 1.1rem; padding-bottom: 2.5rem; }
+  [data-testid="stMetricValue"] {
+    font-family: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
   .hg-strip {
-    background: #141821; border: 1px solid #242A36; border-radius: 10px;
-    padding: 10px 14px; margin: 6px 0 14px 0; display: flex; flex-wrap: wrap;
-    gap: 8px; align-items: center; font-size: 13px;
+    background: #0B0F17; border: 1px solid #1C2433; border-radius: 8px;
+    padding: 9px 13px; margin: 6px 0 12px 0; display: flex; flex-wrap: wrap;
+    gap: 7px; align-items: center; font-size: 12.5px;
   }
   .hg-pill {
-    display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
-    border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap;
-    font-family: ui-monospace, "SF Mono", Consolas, monospace;
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px;
+    border-radius: 5px; font-size: 11px; font-weight: 600; white-space: nowrap;
+    font-family: "JetBrains Mono", ui-monospace, Consolas, monospace;
   }
   .hg-cockpit-card {
-    background: #141821; border: 1px solid #242A36; border-radius: 10px;
-    padding: 12px 14px; height: 100%;
+    background: #0E131C; border: 1px solid #1C2433; border-radius: 8px;
+    padding: 11px 13px; height: 100%;
   }
   .hg-cockpit-title {
-    font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
-    color: #687385; font-weight: 700; border-bottom: 1px solid #242A36;
-    padding-bottom: 5px; margin-bottom: 8px;
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em;
+    color: #64748B; font-weight: 700; border-bottom: 1px solid #1C2433;
+    padding-bottom: 5px; margin-bottom: 7px;
   }
   .hg-row {
     display: flex; justify-content: space-between; align-items: center;
-    padding: 3px 0; font-size: 13px; gap: 8px;
+    padding: 2.5px 0; font-size: 12.5px; gap: 8px;
   }
-  .hg-row .k { color: #9AA4B2; }
-  .hg-row .v { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-weight: 600; text-align: right; }
+  .hg-row .k { color: #94A3B8; }
+  .hg-row .v { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-weight: 600; text-align: right; font-size: 12px; }
   .hg-hero {
-    background: #141821; border: 1px solid #242A36; border-radius: 10px;
+    background: #0E131C; border: 1px solid #1C2433; border-radius: 8px;
     padding: 12px 16px; display: flex; align-items: center; gap: 18px;
     flex-wrap: wrap; margin-bottom: 10px;
   }
   .hg-hero-val {
-    font-family: ui-monospace, "SF Mono", Consolas, monospace;
-    font-size: 38px; font-weight: 800; line-height: 1.05;
+    font-family: "JetBrains Mono", ui-monospace, Consolas, monospace;
+    font-size: 34px; font-weight: 800; line-height: 1.05;
   }
 </style>
 """
@@ -147,17 +157,40 @@ def pill_html(text: str, color: str) -> str:
 def _style_fig(fig: go.Figure, title: str, y_title: str = "", height: int = 380) -> go.Figure:
     fig.update_layout(
         template=DARK,
-        title=dict(text=title, font=dict(size=14)),
+        title=dict(text=title, font=dict(family="Inter, sans-serif", size=13, color="#E2E8F0"), x=0.006, y=0.975, xanchor="left", yanchor="top"),
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#141821",
-        yaxis_title=y_title,
+        plot_bgcolor="#0E131C",
+        font=dict(family="Inter, sans-serif", color="#94A3B8", size=11),
         height=height,
         hovermode="x unified",
-        margin=dict(l=12, r=12, t=42, b=16),
-        legend=dict(orientation="h", y=-0.16),
+        hoverlabel=dict(
+            bgcolor="rgba(8,11,17,0.95)", bordercolor="#283347",
+            font=dict(family="JetBrains Mono, monospace", size=11, color="#F1F5F9"),
+        ),
+        margin=dict(l=18, r=56, t=54, b=28),
+        legend=dict(
+            orientation="h", x=0.995, xanchor="right", y=1.02, yanchor="bottom",
+            bgcolor="rgba(0,0,0,0)", font=dict(size=10.5, color="#94A3B8"),
+        ),
     )
-    fig.update_xaxes(gridcolor="#1F2533")
-    fig.update_yaxes(gridcolor="#1F2533")
+    fig.update_xaxes(
+        gridcolor=GRID_RGBA, zeroline=False, showline=False,
+        tickfont=dict(family="JetBrains Mono, monospace", size=10, color="#64748B"),
+        showspikes=True, spikemode="across", spikesnap="cursor",
+        spikecolor="rgba(148,163,184,0.35)", spikethickness=1, spikedash="dot",
+    )
+    fig.update_yaxes(
+        side="right", gridcolor=GRID_RGBA, zeroline=False, showline=False,
+        title_font=dict(family="JetBrains Mono, monospace", size=10, color="#64748B"),
+        tickfont=dict(family="JetBrains Mono, monospace", size=10, color="#64748B"),
+    )
+    if y_title:
+        fig.update_layout(yaxis_title=y_title)
+    fig.add_annotation(
+        text="Meeran's Market Monitor", xref="paper", yref="paper", x=0.005, y=0.015,
+        xanchor="left", yanchor="bottom", showarrow=False,
+        font=dict(family="JetBrains Mono, monospace", size=9.5, color="rgba(148,163,184,0.18)"),
+    )
     return fig
 
 
@@ -174,7 +207,7 @@ def line_chart(df: pd.DataFrame, cols: list[str], title: str,
             go.Scatter(
                 x=s.index, y=s.values, mode="lines",
                 name=INDICATORS.get(c, {}).get("label", c),
-                line=dict(color=PALETTE[i % len(PALETTE)], width=1.7),
+                line=dict(color=PALETTE[i % len(PALETTE)], width=1.8),
             ),
             secondary_y=False,
         )
@@ -185,17 +218,21 @@ def line_chart(df: pd.DataFrame, cols: list[str], title: str,
         fig.add_trace(
             go.Scatter(
                 x=s_spy.index, y=s_spy.values, mode="lines",
-                name="SPY (right)",
-                line=dict(color="rgba(232,234,237,0.38)", width=1.2),
+                name="SPY (left)",
+                line=dict(color="rgba(241,245,249,0.34)", width=1.3),
             ),
             secondary_y=True,
         )
-        fig.update_yaxes(title_text="SPY", showgrid=False, secondary_y=True)
     for y, label, color in (hlines or []):
-        fig.add_hline(y=y, line_dash="dash", line_color=color,
-                      annotation_text=label, annotation_position="right",
+        fig.add_hline(y=y, line_dash="dash", line_color=color, line_width=1.15,
+                      annotation_text=f" {label} ", annotation_position="top left",
+                      annotation_bgcolor="rgba(8,11,17,0.85)",
+                      annotation_font=dict(family="JetBrains Mono, monospace", size=9.5, color=color),
                       secondary_y=False)
     _style_fig(fig, title, y_title=y_title, height=height)
+    if spy_series is not None and len(spy_series):
+        fig.update_layout(margin=dict(l=54, r=56, t=54, b=28))
+        fig.update_yaxes(title_text="SPY", side="left", showgrid=False, secondary_y=True)
     return fig
 
 
@@ -876,10 +913,11 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing, c
                 _nfig = go.Figure()
                 _nfig.add_trace(go.Bar(
                     x=_ndf["date"], y=_ndf["pct"], name="NYSE New Lows %",
-                    marker_color=["#E8B33D" if w else "#5B8DEF" for w in _ndf["washout"]],
+                    marker_color=["#EF4444" if w else SLATE_BAR for w in _ndf["washout"]],
                 ))
-                _nfig.add_hline(y=20.0, line_dash="dash", line_color="#E05252",
-                                annotation_text="Washout 20%", annotation_position="right")
+                _nfig.add_hline(y=20.0, line_dash="dash", line_color="#EF4444", line_width=1.15,
+                                annotation_text=" Washout 20% ", annotation_position="top left",
+                                annotation_bgcolor="rgba(8,11,17,0.85)")
                 _style_fig(_nfig, "NYSE 52-Week New Lows (% of WSJ Issues Traded)", y_title="%", height=290)
                 st.plotly_chart(_nfig, width="stretch")
 
@@ -1570,7 +1608,7 @@ def main():
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
     obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro, timing, changes = load_all()
 
-    st.sidebar.title("Shiny's Market Monitor")
+    st.sidebar.title("Meeran's Market Monitor")
     page = st.sidebar.radio("Section", PAGES)
     st.sidebar.markdown("---")
 
@@ -1612,7 +1650,7 @@ def main():
     st.sidebar.caption(
         "Run `sync.bat` for full 4-source Playwright sync + Macro refresh + pytest verification + rebuild."
     )
-    st.title("Shiny's Market Monitor — Macro & Regime")
+    st.title("Meeran's Market Monitor — Quantitative Macro & Regime Terminal")
 
     if page == "Market Overview":
         page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing, changes)

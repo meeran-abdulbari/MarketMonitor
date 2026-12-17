@@ -74,11 +74,15 @@ def test_build_html_strict_json_and_all_sections(tmp_path):
     for qid in ("macro-ar-chart", "macro-asvr-chart"):
         assert f'id="{qid}"' in text
 
+    # Rebranded to Meeran's Market Monitor (zero legacy Shiny's Market Monitor strings)
+    assert "Meeran's Market Monitor" in text
+    assert "Shiny's Market Monitor" not in text
+
     # Timing Indicators (Absolute Momentum + Bottom Signals + Gold vs Equities) present in HTML & JSON,
     # and NEVER in the 30-row workbook band_status table
     for dom_id in ("absm-hero", "absm-chart", "bs-nyse-hero", "bs-rsma-hero",
                    "gld-eq-hero", "gld-eq-ratio-chart", "gld-eq-equity-chart",
-                   "daily-changes"):
+                   "daily-changes", "regime-terminal-chart"):
         assert f'id="{dom_id}"' in text
     assert "daily_changes" in embedded
     assert "flips" in embedded["daily_changes"] and "movers" in embedded["daily_changes"]
