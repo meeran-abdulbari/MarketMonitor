@@ -161,6 +161,19 @@ HTML_TEMPLATE = r"""<!doctype html>
     padding:9px 12px;margin:14px 0 12px;font-size:12.5px}
   .alerts-strip .alabel{font-weight:700;color:var(--muted);margin-right:4px;text-transform:uppercase;
     font-size:11px;letter-spacing:.05em}
+  .changes-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:10px 14px;margin:0 0 12px;font-size:12.5px}
+  .changes-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+    margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+  .changes-head .ctitle{font-weight:700;text-transform:uppercase;font-size:11px;letter-spacing:.06em;color:var(--blue)}
+  .changes-list{display:flex;flex-direction:column;gap:5px}
+  .chg-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;line-height:1.4}
+  .chg-row .chg-det{color:var(--muted);font-family:var(--mono);font-size:11.8px}
+  .chg-row .chg-dt{color:var(--faint);font-family:var(--mono);font-size:11px;margin-left:auto}
+  .movers-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:7px;border-top:1px dashed var(--line)}
+  .mchip{font-family:var(--mono);font-size:11.5px;padding:2px 8px;border-radius:6px;
+    background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
+  .mchip b{color:var(--text)}
 
   section.tab-sec{padding-top:16px}
   body.tab-mode section.tab-sec{display:none}
@@ -313,6 +326,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   <!-- 1. COMMAND CENTER -->
   <section id="overview" class="tab-sec active">
     <div class="alerts-strip" id="alerts-strip"></div>
+    <div class="changes-card" id="daily-changes"></div>
 
     <div class="cards" id="price-cards"></div>
 
@@ -958,6 +972,12 @@ el('btn-copy-brief').addEventListener('click', function(){
   if(BS.nasdaq_rsma42 && isNum(BS.nasdaq_rsma42.rsma42)) lines.push('- **Nasdaq RSMA42 (^IXIC)**: '+BS.nasdaq_rsma42.status+' ('+fmt(BS.nasdaq_rsma42.rsma42,4)+' vs 0.90 sell line)');
   var GE = DATA.gold_equities;
   if(GE && isNum(GE.ratio)) lines.push('- **Gold vs Equities (SPY/GLD 20M SMA)**: '+GE.signal+' (month-end '+GE.month_end_date+': '+fmt(GE.ratio,4)+' vs '+fmt(GE.sma20,4)+', '+fmtS(GE.pct_vs_sma20,2,'%')+(GE.flip_pending?' · FLIP PENDING → '+GE.live_signal:'')+')');
+  var DC = DATA.daily_changes || {};
+  if((DC.flips||[]).length || (DC.band_changes||[]).length){
+    lines.push('\n## What Changed Today');
+    (DC.flips||[]).forEach(function(f){ lines.push('- ['+f.category+'] **'+f.title+'** — '+f.detail+' ('+(f.date||'—')+')'); });
+    (DC.band_changes||[]).forEach(function(b){ lines.push('- [Band] **'+b.label+'**: '+b.from_band+' → '+b.to_band+' ('+b.from_val+' → '+b.to_val+', '+b.date+')'); });
+  }
   var md = lines.join('\n');
   if(navigator.clipboard){
     navigator.clipboard.writeText(md).then(function(){
@@ -1051,6 +1071,36 @@ function renderOverview(){
   });
   el('alerts-strip').innerHTML = '<span class="alabel">Active Highlights</span>' +
     (alerts.length ? alerts.join('') : '<span style="color:var(--muted)">No extreme bands or active regime alerts on '+esc(META.as_of)+'.</span>');
+
+  // What Changed Today? Diff Strip
+  var DC = DATA.daily_changes || {};
+  var dcFlips = DC.flips || [], dcBands = DC.band_changes || [], dcMovers = DC.movers || [];
+  var sevCol = {alert:'#E05252', warn:'#E8B33D', bull:'#34A853', info:'#5B8DEF'};
+  var chgHtml = '<div class="changes-head"><span class="ctitle">What Changed Today?</span>' +
+    '<span style="font-family:var(--mono);font-size:11.5px;color:var(--muted)">'+dcFlips.length+' regime/threshold · '+dcBands.length+' band transition(s) · as of '+esc(DC.prices_as_of||META.as_of)+'</span></div>';
+  var rowItems = [];
+  dcFlips.forEach(function(f){
+    var col = sevCol[f.severity] || '#5B8DEF';
+    rowItems.push('<div class="chg-row">'+pill(f.category, col)+'<b>'+esc(f.title)+'</b><span class="chg-det">'+esc(f.detail)+'</span><span class="chg-dt">'+esc(f.date||'')+'</span></div>');
+  });
+  dcBands.forEach(function(b){
+    rowItems.push('<div class="chg-row" style="cursor:pointer" data-inspect="'+esc(b.code)+'">'+pill('Band', b.color)+'<b>'+esc(b.label)+'</b>: '+esc(b.from_band)+' → '+pill(b.to_band, b.color)+'<span class="chg-det">'+fmtSmart(b.from_val)+' → '+fmtSmart(b.to_val)+'</span><span class="chg-dt">'+esc(b.date||'')+'</span></div>');
+  });
+  if(rowItems.length){
+    chgHtml += '<div class="changes-list">'+rowItems.join('')+'</div>';
+  } else {
+    chgHtml += '<div style="color:var(--muted);font-size:12.5px">No timing flips, macro threshold crossovers, or workbook band transitions on the latest session.</div>';
+  }
+  if(dcMovers.length){
+    chgHtml += '<div class="movers-row">'+dcMovers.map(function(m){
+      var cls = m.direction==='up'?'up':(m.direction==='down'?'down':'');
+      return '<span class="mchip"><b>'+esc(m.label)+'</b> <span class="'+cls+'">'+esc(m.delta_txt)+'</span></span>';
+    }).join('')+'</div>';
+  }
+  el('daily-changes').innerHTML = chgHtml;
+  el('daily-changes').querySelectorAll('[data-inspect]').forEach(function(node){
+    node.addEventListener('click', function(){ inspectIndicator(node.getAttribute('data-inspect')); });
+  });
 
   el('price-cards').innerHTML = ['QQQ','SPY','IWM','VIX'].map(function(t){
     var p = DATA.prices[t]; if(!p) return '';

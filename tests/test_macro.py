@@ -460,3 +460,56 @@ def test_gold_equities_rotation_month_end_and_flip_pending():
     #   Month 21->22 held SPY (250/240 - 1 = +4.167%) -> strat_idx = 104.17
     assert res["history"][1]["strategy_idx"] == pytest.approx(100.0, abs=0.01)
     assert res["history"][2]["strategy_idx"] == pytest.approx(104.17, abs=0.02)
+
+
+def test_build_daily_changes_detects_flips_bands_and_movers():
+    idx = _bidx(3)
+    obs = pd.DataFrame({"fear_greed": [50.0, 48.0, 18.0], "ushl": [100.0, 50.0, -400.0]}, index=idx)
+    closes = pd.DataFrame({
+        "spy_close": [500.0, 505.0, 495.0],
+        "qqq_close": [450.0, 455.0, 445.0],
+        "iwm_close": [210.0, 212.0, 208.0],
+        "vix_close": [15.0, 16.0, 20.0],
+    }, index=idx)
+    bands_cfg = (
+        {"fg": [{"label": "Extreme Fear", "low": None, "high": 25.0, "color": "#34A853"}]},
+        {"fear_greed": "fg"},
+    )
+    d0, d1 = str(idx[-2].date()), str(idx[-1].date())
+    macro_p = {
+        "credit": {
+            "hyg_ief": {"history": [{"date": d0, "value": 0.85, "ma50": 0.84}, {"date": d1, "value": 0.83, "ma50": 0.84}]},
+            "lqd_ief": {"history": []},
+            "hy_oas": {"history": [{"date": d0, "bps": 340.0}, {"date": d1, "bps": 365.0}]},
+        },
+        "leadership": {"ratios": []},
+        "vol_regime": {"history": [{"date": d0, "chop_20d": 4}, {"date": d1, "chop_20d": 5}]},
+        "thrusts": {"distribution": {"SPY": {"active_count": 3, "active_days": [{"date": d1, "pct": -1.98, "vol_chg_pct": 18.0, "sessions_ago": 0}]}, "QQQ": {"active_days": []}}},
+        "quant_fragility": {
+            "absorption_ratio": {"history": [{"date": d0, "ar_pct": 62.0, "delta_ar": 0.85}, {"date": d1, "ar_pct": 66.0, "delta_ar": 1.25}]},
+            "semivariance": {"history": [{"date": d0, "asvr_21d": -0.20}, {"date": d1, "asvr_21d": -0.45}]},
+        },
+    }
+    timing_p = {
+        "abs_momentum": {
+            "building_history": False, "date": d1, "days_in_state": 0,
+            "last_cross": {"date": d1, "from_state": "LONG SPY", "to_state": "CASH", "ret_252d_pct": 3.5, "irx_pct": 4.2, "spread_pp": -0.7},
+        },
+        "bottom_signals": {"nyse_new_lows": {"history": []}, "nasdaq_rsma42": {"building_history": False, "last_cross": None, "history": []}},
+        "gold_equities": {"building_history": False, "flip_pending": True, "live_date": d1, "live_signal": "LONG GLD", "live_ratio": 1.80, "live_proj_sma20": 1.90, "live_pct_vs_sma20": -5.26},
+    }
+    out = macro.build_daily_changes(obs, closes, macro_p, timing_p, bands_cfg=bands_cfg)
+    titles = [f["title"] for f in out["flips"]]
+    assert any("Absolute Momentum" in t for t in titles)
+    assert any("Gold vs Equities" in t for t in titles)
+    assert any("Sector ΔAR crossed above +1.0σ" in t for t in titles)
+    assert any("SPY ASVR (21d) dropped below" in t for t in titles)
+    assert any("HYG / IEF crossed below" in t for t in titles)
+    assert any("HY OAS tier changed" in t for t in titles)
+    assert any("1% Days (20d) moved 4 → 5" in t for t in titles)
+    assert any("New SPY Distribution Day" in t for t in titles)
+    assert len(out["band_changes"]) == 1
+    assert out["band_changes"][0]["to_band"] == "Extreme Fear"
+    assert len(out["movers"]) >= 4
+    # Strict JSON check
+    json.dumps(out, allow_nan=False)

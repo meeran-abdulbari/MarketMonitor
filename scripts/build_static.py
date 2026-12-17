@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from market_monitor import dashboard_data as dd  # noqa: E402
 from market_monitor.calcs import BCC_INTERPRETATIONS, sma_workbook  # noqa: E402
 from market_monitor.indicators import INDICATORS  # noqa: E402
-from market_monitor.macro import build_macro_payload, build_timing_payload  # noqa: E402
+from market_monitor.macro import build_daily_changes, build_macro_payload, build_timing_payload  # noqa: E402
 
 OUT = ROOT / "dashboard" / "static_data.json"
 
@@ -717,6 +717,7 @@ def main() -> Path:
     data["abs_momentum"] = timing["abs_momentum"]
     data["bottom_signals"] = timing["bottom_signals"]
     data["gold_equities"] = timing["gold_equities"]
+    data["daily_changes"] = build_daily_changes(obs, closes, data["macro"], timing)
 
     # --- full history (for Historical Analysis + Data Explorer) ---
     # Exclude TQQQ position-log columns from public export.

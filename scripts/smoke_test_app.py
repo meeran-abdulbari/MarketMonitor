@@ -55,7 +55,7 @@ def main() -> int:
         getattr(m, "value", "") or ""
         for m in list(at.markdown) + list(at.caption) + list(at.subheader)
     )
-    for needle in ("As of", "Fear & Greed", "McC OSC", "SUMM Index",
+    for needle in ("As of", "What Changed Today", "Fear & Greed", "McC OSC", "SUMM Index",
                    "Bear Catcher", "Top Gauge", "Hindenburg Omen",
                    "Yield Curve", "Absolute Momentum", "Bottom Signals",
                    "Gold vs. Equities", "Moving averages vs price"):

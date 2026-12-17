@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
-from .calcs import ema
+from .calcs import classify_band, ema
+from .indicators import INDICATORS
 
 EPS = 1e-9
 
@@ -1380,4 +1383,256 @@ def build_macro_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
             "absorption_ratio": sector_absorption_ratio(mdf),
             "semivariance": asymmetric_semivariance_ratio(_col(mdf, "spy_m")),
         },
+    }
+
+
+# ------------------------------------ 10. "What Changed Today?" Diff Engine
+def _load_bands_cfg() -> tuple[dict, dict]:
+    p = Path(__file__).resolve().parents[2] / "config" / "bands.yaml"
+    if not p.exists():
+        return {}, {}
+    with open(p, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    return cfg.get("bands", {}), cfg.get("indicator_bands", {})
+
+
+def build_daily_changes(obs: pd.DataFrame, closes: pd.DataFrame,
+                        macro_payload: dict, timing_payload: dict,
+                        bands_cfg: tuple[dict, dict] | None = None) -> dict:
+    """Factual 'What Changed Today?' diff strip across timing, macro, quant & bands.
+
+    Purely factual state transitions and 1-day deltas — never invents a score.
+    """
+    as_of = str(obs.index.max().date()) if (obs is not None and not obs.empty) else None
+    prices_as_of = (
+        str(closes.dropna(how="all").index.max().date())
+        if (closes is not None and not closes.empty and not closes.dropna(how="all").empty)
+        else None
+    )
+
+    flips: list[dict] = []
+    band_changes: list[dict] = []
+    movers: list[dict] = []
+
+    def _add_flip(cat: str, sev: str, dt: str | None, title: str, detail: str):
+        flips.append({
+            "category": cat, "severity": sev, "date": dt,
+            "title": title, "detail": detail,
+        })
+
+    # --- 1. Timing state flips (today or recent <= 5 sessions)
+    absm = (timing_payload or {}).get("abs_momentum") or {}
+    if not absm.get("building_history") and absm.get("last_cross"):
+        lc = absm["last_cross"]
+        dis = absm.get("days_in_state")
+        if lc.get("date") == absm.get("date"):
+            _add_flip(
+                "Timing", "alert" if lc["to_state"] == "CASH" else "bull", lc["date"],
+                f"Absolute Momentum (SPY) flipped {lc['from_state']} → {lc['to_state']}",
+                f"SPY 252d {lc['ret_252d_pct']:+.2f}% vs ^IRX {lc['irx_pct']:.2f}% ({lc['spread_pp']:+.2f}pp)",
+            )
+        elif dis is not None and dis <= 5:
+            _add_flip(
+                "Timing", "warn" if lc["to_state"] == "CASH" else "bull", lc["date"],
+                f"Recent Absolute Momentum flip ({dis}d ago): {lc['from_state']} → {lc['to_state']}",
+                f"Current spread {absm.get('spread_pp', 0):+.2f}pp (SPY 252d {absm.get('ret_252d_pct', 0):+.2f}% vs ^IRX {absm.get('irx_pct', 0):.2f}%)",
+            )
+
+    bsig = (timing_payload or {}).get("bottom_signals") or {}
+    rsma = bsig.get("nasdaq_rsma42") or {}
+    if not rsma.get("building_history") and rsma.get("last_cross"):
+        rc = rsma["last_cross"]
+        rh = rsma.get("history") or []
+        recent_dates = {r["date"] for r in rh[-5:]}
+        if rc.get("date") in recent_dates:
+            _add_flip(
+                "Timing", "alert" if rc["to_state"] == "CASH" else "bull", rc["date"],
+                f"Nasdaq RSMA42 (^IXIC) crossed 0.90: {rc['from_state']} → {rc['to_state']}",
+                f"RSMA42 {rc['rsma42']:.4f} (^IXIC {rc['close']:,.2f})",
+            )
+
+    nlw = bsig.get("nyse_new_lows") or {}
+    nl_h = nlw.get("history") or []
+    if len(nl_h) >= 2 and nl_h[-1]["washout"] != nl_h[-2]["washout"]:
+        to_st = "WASHOUT" if nl_h[-1]["washout"] else "OK"
+        from_st = "WASHOUT" if nl_h[-2]["washout"] else "OK"
+        _add_flip(
+            "Breadth", "warn" if nl_h[-1]["washout"] else "info", nl_h[-1]["date"],
+            f"NYSE New Lows flipped {from_st} → {to_st}",
+            f"{nl_h[-2]['pct']:.2f}% → {nl_h[-1]['pct']:.2f}% of WSJ issues (20% washout line)",
+        )
+
+    geq = (timing_payload or {}).get("gold_equities") or {}
+    if not geq.get("building_history"):
+        if geq.get("flip_pending"):
+            _add_flip(
+                "Rotation", "warn", geq.get("live_date"),
+                f"Gold vs Equities (SPY/GLD) month-end flip pending → {geq.get('live_signal')}",
+                f"Live SPY/GLD {geq['live_ratio']:.4f} vs proj 20M SMA {geq['live_proj_sma20']:.4f} ({geq['live_pct_vs_sma20']:+.2f}%)",
+            )
+        elif geq.get("is_month_end") and geq.get("last_switch") and geq["last_switch"]["date"] == geq.get("month_end_date"):
+            sw = geq["last_switch"]
+            _add_flip(
+                "Rotation", "warn" if sw["to_state"] == "LONG GLD" else "bull", sw["date"],
+                f"Gold vs Equities rotated {sw['from_state']} → {sw['to_state']}",
+                f"Month-end SPY/GLD {sw['ratio']:.4f} vs 20M SMA {sw['sma20']:.4f} ({sw['pct_vs_sma20']:+.2f}%)",
+            )
+
+    # --- 2. Quant Fragility & Macro threshold crossovers (latest vs prior day)
+    qf = (macro_payload or {}).get("quant_fragility") or {}
+    ar_h = (qf.get("absorption_ratio") or {}).get("history") or []
+    if len(ar_h) >= 2 and ar_h[-1].get("delta_ar") is not None and ar_h[-2].get("delta_ar") is not None:
+        p_z, c_z = ar_h[-2]["delta_ar"], ar_h[-1]["delta_ar"]
+        if p_z <= 1.0 and c_z > 1.0:
+            _add_flip("Quant", "alert", ar_h[-1]["date"], "Sector ΔAR crossed above +1.0σ (FRAGILE)", f"{p_z:+.2f}σ → {c_z:+.2f}σ (AR {ar_h[-1]['ar_pct']:.1f}%)")
+        elif p_z > 1.0 and c_z <= 1.0:
+            _add_flip("Quant", "bull", ar_h[-1]["date"], "Sector ΔAR cooled back below +1.0σ", f"{p_z:+.2f}σ → {c_z:+.2f}σ")
+
+    sv_h = (qf.get("semivariance") or {}).get("history") or []
+    if len(sv_h) >= 2 and sv_h[-1].get("asvr_21d") is not None and sv_h[-2].get("asvr_21d") is not None:
+        p_sv, c_sv = sv_h[-2]["asvr_21d"], sv_h[-1]["asvr_21d"]
+        if p_sv >= -0.35 and c_sv < -0.35:
+            _add_flip("Quant", "alert", sv_h[-1]["date"], "SPY ASVR (21d) dropped below −0.35 (BAD VOL)", f"{p_sv:+.2f} → {c_sv:+.2f}")
+        elif p_sv < -0.35 and c_sv >= -0.35:
+            _add_flip("Quant", "bull", sv_h[-1]["date"], "SPY ASVR (21d) recovered above −0.35", f"{p_sv:+.2f} → {c_sv:+.2f}")
+        elif p_sv <= 0.35 and c_sv > 0.35:
+            _add_flip("Quant", "bull", sv_h[-1]["date"], "SPY ASVR (21d) crossed above +0.35 (GOOD VOL)", f"{p_sv:+.2f} → {c_sv:+.2f}")
+
+    # Credit & Leadership 50d MA crosses
+    cred = (macro_payload or {}).get("credit") or {}
+    for lbl, blk in (("HYG / IEF", cred.get("hyg_ief")), ("LQD / IEF", cred.get("lqd_ief"))):
+        h = (blk or {}).get("history") or []
+        if len(h) >= 2 and h[-1].get("ma50") is not None and h[-2].get("ma50") is not None:
+            p_ab = h[-2]["value"] > h[-2]["ma50"] + EPS
+            c_ab = h[-1]["value"] > h[-1]["ma50"] + EPS
+            if p_ab != c_ab:
+                _add_flip(
+                    "Credit", "bull" if c_ab else "alert", h[-1]["date"],
+                    f"{lbl} crossed {'above' if c_ab else 'below'} its 50-day MA",
+                    f"{h[-2]['value']:.4f} → {h[-1]['value']:.4f} (50d MA {h[-1]['ma50']:.4f})",
+                )
+
+    oas_h = (cred.get("hy_oas") or {}).get("history") or []
+    if len(oas_h) >= 2 and oas_h[-1].get("bps") is not None and oas_h[-2].get("bps") is not None:
+        p_o, c_o = oas_h[-2]["bps"], oas_h[-1]["bps"]
+        p_t, c_t = credit_tier(p_o), credit_tier(c_o)
+        if p_t != c_t:
+            _add_flip("Credit", "warn" if c_o > p_o else "bull", oas_h[-1]["date"], f"HY OAS tier changed: {p_t} → {c_t}", f"{p_o:.0f} → {c_o:.0f} bps ({c_o - p_o:+.0f} bps)")
+        elif abs(c_o - p_o) >= 15.0:
+            _add_flip("Credit", "warn" if c_o > p_o else "bull", oas_h[-1]["date"], f"HY OAS moved {c_o - p_o:+.0f} bps in 1 session", f"{p_o:.0f} → {c_o:.0f} bps")
+
+    for r in ((macro_payload or {}).get("leadership") or {}).get("ratios") or []:
+        h = r.get("history") or []
+        if len(h) >= 2 and h[-1].get("ma50") is not None and h[-2].get("ma50") is not None:
+            p_ab = h[-2]["value"] > h[-2]["ma50"] + EPS
+            c_ab = h[-1]["value"] > h[-1]["ma50"] + EPS
+            if p_ab != c_ab:
+                _add_flip(
+                    "Leadership", "bull" if c_ab else "warn", h[-1]["date"],
+                    f"{r['label']} crossed {'above' if c_ab else 'below'} its 50-day MA",
+                    f"{h[-2]['value']:.4f} → {h[-1]['value']:.4f} (50d MA {h[-1]['ma50']:.4f})",
+                )
+
+    # Chop counter change
+    vr_h = ((macro_payload or {}).get("vol_regime") or {}).get("history") or []
+    if len(vr_h) >= 2 and vr_h[-1].get("chop_20d") is not None and vr_h[-2].get("chop_20d") is not None:
+        p_c, c_c = int(vr_h[-2]["chop_20d"]), int(vr_h[-1]["chop_20d"])
+        if p_c != c_c:
+            p_ct, c_ct = chop_tier(p_c), chop_tier(c_c)
+            sev = "warn" if c_c > p_c and c_c >= 5 else ("bull" if c_c < p_c else "info")
+            tier_note = f" ({p_ct} → {c_ct})" if p_ct != c_ct else f" ({c_ct})"
+            _add_flip("Vol/Chop", sev, vr_h[-1]["date"], f"1% Days (20d) moved {p_c} → {c_c}", f"SPY 20d chop count{tier_note}")
+
+    # New Distribution Day today
+    dist = ((macro_payload or {}).get("thrusts") or {}).get("distribution") or {}
+    for tk in ("SPY", "QQQ"):
+        blk = dist.get(tk) or {}
+        for drow in blk.get("active_days") or []:
+            if drow.get("sessions_ago") == 0:
+                cnt = blk.get("active_count", 0)
+                _add_flip(
+                    "Distribution", "alert" if cnt >= 5 else "warn", drow["date"],
+                    f"New {tk} Distribution Day ({cnt} active in 25d)",
+                    f"{tk} {drow['pct']:+.2f}% on +{drow['vol_chg_pct']:.1f}% volume",
+                )
+
+    # --- 3. Workbook Band Transitions (latest reading vs prior reading, within last 2 obs dates)
+    if obs is not None and not obs.empty and len(obs) >= 2:
+        bands_def, ind_bands = bands_cfg if bands_cfg is not None else _load_bands_cfg()
+        recent_obs_dates = set(obs.index[-2:])
+        for code, band_set in ind_bands.items():
+            if code not in obs.columns or band_set not in bands_def:
+                continue
+            s = obs[code].dropna().sort_index()
+            if len(s) < 2 or s.index[-1] not in recent_obs_dates:
+                continue
+            p_v, c_v = float(s.iloc[-2]), float(s.iloc[-1])
+            pb = classify_band(p_v, bands_def[band_set])
+            cb = classify_band(c_v, bands_def[band_set])
+            p_lbl = pb["label"] if pb else "Neutral"
+            c_lbl = cb["label"] if cb else "Neutral"
+            if p_lbl != c_lbl:
+                c_col = cb["color"] if cb else "#9AA0A6"
+                band_changes.append({
+                    "code": code,
+                    "label": INDICATORS.get(code, {}).get("label", code),
+                    "date": str(s.index[-1].date()),
+                    "from_band": p_lbl,
+                    "to_band": c_lbl,
+                    "color": c_col,
+                    "from_val": _f(p_v, 2),
+                    "to_val": _f(c_v, 2),
+                })
+
+    # --- 4. Key 1-Day Market & Breadth Deltas (always visible even on quiet days)
+    if closes is not None and not closes.empty:
+        for lbl, col in (("QQQ", "qqq_close"), ("SPY", "spy_close"), ("IWM", "iwm_close"), ("VIX", "vix_close")):
+            if col not in closes.columns:
+                continue
+            s = closes[col].dropna().sort_index()
+            if len(s) >= 2 and float(s.iloc[-2]) > EPS:
+                chg = (float(s.iloc[-1]) / float(s.iloc[-2]) - 1.0) * 100.0
+                movers.append({
+                    "label": lbl,
+                    "date": str(s.index[-1].date()),
+                    "value": _f(s.iloc[-1], 2),
+                    "delta_txt": f"{chg:+.2f}%",
+                    "direction": "up" if chg > 0 else ("down" if chg < 0 else "flat"),
+                })
+
+    if obs is not None and not obs.empty:
+        recent_obs_dates = set(obs.index[-2:])
+        for lbl, col, unit in (
+            ("Fear & Greed", "fear_greed", "pt"),
+            ("$USHL", "ushl", ""),
+            ("T2108", "t2108", "pp"),
+            ("$S5FD", "s5fd", "pp"),
+            ("$NDFD", "ndfd", "pp"),
+        ):
+            if col not in obs.columns:
+                continue
+            s = obs[col].dropna().sort_index()
+            if len(s) >= 2 and s.index[-1] in recent_obs_dates:
+                dlt = float(s.iloc[-1]) - float(s.iloc[-2])
+                if abs(dlt) >= EPS:
+                    nd = 0 if col == "ushl" else 1
+                    movers.append({
+                        "label": lbl,
+                        "date": str(s.index[-1].date()),
+                        "value": _f(s.iloc[-1], nd),
+                        "delta_txt": f"{dlt:+.{nd}f}{unit}",
+                        "direction": "up" if dlt > 0 else "down",
+                    })
+
+    # Sort flips by severity priority: alert -> warn -> bull -> info
+    sev_order = {"alert": 0, "warn": 1, "bull": 2, "info": 3}
+    flips.sort(key=lambda x: sev_order.get(x["severity"], 9))
+
+    return {
+        "as_of": as_of,
+        "prices_as_of": prices_as_of,
+        "flips": flips,
+        "band_changes": band_changes,
+        "movers": movers,
+        "total_events": len(flips) + len(band_changes),
     }

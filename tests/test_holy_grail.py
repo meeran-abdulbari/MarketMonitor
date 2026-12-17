@@ -77,8 +77,11 @@ def test_build_html_strict_json_and_all_sections(tmp_path):
     # Timing Indicators (Absolute Momentum + Bottom Signals + Gold vs Equities) present in HTML & JSON,
     # and NEVER in the 30-row workbook band_status table
     for dom_id in ("absm-hero", "absm-chart", "bs-nyse-hero", "bs-rsma-hero",
-                   "gld-eq-hero", "gld-eq-ratio-chart", "gld-eq-equity-chart"):
+                   "gld-eq-hero", "gld-eq-ratio-chart", "gld-eq-equity-chart",
+                   "daily-changes"):
         assert f'id="{dom_id}"' in text
+    assert "daily_changes" in embedded
+    assert "flips" in embedded["daily_changes"] and "movers" in embedded["daily_changes"]
     assert "abs_momentum" in embedded
     assert embedded["abs_momentum"]["signal"] in ("LONG SPY", "CASH")
     assert "bottom_signals" in embedded

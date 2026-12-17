@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from market_monitor import dashboard_data as dd  # noqa: E402
 from market_monitor.calcs import BCC_INTERPRETATIONS, sma_workbook, wma  # noqa: E402
 from market_monitor.indicators import INDICATORS  # noqa: E402
-from market_monitor.macro import build_macro_payload, build_timing_payload  # noqa: E402
+from market_monitor.macro import build_daily_changes, build_macro_payload, build_timing_payload  # noqa: E402
 
 st.set_page_config(
     page_title="Shiny's Market Monitor — Macro Dashboard",
@@ -110,8 +110,9 @@ def load_all():
     vf = dd.vix_frame(conn)
     macro = build_macro_payload(conn, obs, closes)
     timing = build_timing_payload(conn, obs, closes)
+    changes = build_daily_changes(obs, closes, macro, timing)
     conn.close()
-    return obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro, timing
+    return obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro, timing, changes
 
 
 @st.cache_data(ttl=300)
@@ -207,7 +208,7 @@ def fmt_sign(v, nd=2, suffix=""):
 
 
 # ---------------------------------------------------------------- pages
-def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
+def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing, changes):
     last = dd.latest_date(obs)
     stale = dd.staleness(obs)
     price_date = closes.dropna(how="all").index.max()
@@ -340,6 +341,45 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
         + "</div>",
         unsafe_allow_html=True,
     )
+
+    # --- What Changed Today? Diff Strip
+    dc_flips = changes.get("flips") or []
+    dc_bands = changes.get("band_changes") or []
+    dc_movers = changes.get("movers") or []
+    sev_col = {"alert": "#E05252", "warn": "#E8B33D", "bull": "#34A853", "info": "#5B8DEF"}
+    chg_lines = [
+        "<div class='hg-cockpit-card' style='margin:0 0 12px'>"
+        "<div class='hg-cockpit-title' style='color:#5B8DEF;display:flex;justify-content:space-between'>"
+        "<span>What Changed Today?</span>"
+        f"<span style='color:#9AA4B2;font-weight:500'>{len(dc_flips)} regime/threshold · {len(dc_bands)} band transition(s)</span></div>"
+    ]
+    if dc_flips or dc_bands:
+        for f in dc_flips:
+            c_hex = sev_col.get(f["severity"], "#5B8DEF")
+            chg_lines.append(
+                f"<div style='font-size:12.5px;margin:3px 0'>{pill_html(f['category'], c_hex)} "
+                f"<b>{f['title']}</b> <span style='color:#9AA4B2;font-family:monospace;font-size:11.8px'>{f['detail']}</span> "
+                f"<span style='color:#687385;font-size:11px'>({f.get('date') or ''})</span></div>"
+            )
+        for b in dc_bands:
+            chg_lines.append(
+                f"<div style='font-size:12.5px;margin:3px 0'>{pill_html('Band', b['color'])} "
+                f"<b>{b['label']}</b>: {b['from_band']} → {pill_html(b['to_band'], b['color'])} "
+                f"<span style='color:#9AA4B2;font-family:monospace;font-size:11.8px'>{b['from_val']} → {b['to_val']}</span> "
+                f"<span style='color:#687385;font-size:11px'>({b['date']})</span></div>"
+            )
+    else:
+        chg_lines.append("<div style='color:#9AA4B2;font-size:12.5px'>No timing flips, macro threshold crossovers, or workbook band transitions on the latest session.</div>")
+    if dc_movers:
+        chips = " ".join(
+            f"<span style='font-family:monospace;font-size:11.5px;padding:2px 7px;border-radius:6px;background:#1A202C;border:1px solid #242B3A;color:#9AA4B2'>"
+            f"<b style='color:#E8EAED'>{m['label']}</b> "
+            f"<span style='color:{'#34A853' if m['direction']=='up' else ('#E05252' if m['direction']=='down' else '#9AA4B2')}'>{m['delta_txt']}</span></span>"
+            for m in dc_movers
+        )
+        chg_lines.append(f"<div style='display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:7px;border-top:1px dashed #242B3A'>{chips}</div>")
+    chg_lines.append("</div>")
+    st.markdown("".join(chg_lines), unsafe_allow_html=True)
 
     # --- Prices
     st.subheader("Prices")
@@ -1528,7 +1568,7 @@ def page_explorer(obs, coverage):
 # ---------------------------------------------------------------- shell
 def main():
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-    obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro, timing = load_all()
+    obs, closes, pcloses, bands, extr, wb_ma, coverage, vf, macro, timing, changes = load_all()
 
     st.sidebar.title("Shiny's Market Monitor")
     page = st.sidebar.radio("Section", PAGES)
@@ -1575,7 +1615,7 @@ def main():
     st.title("Shiny's Market Monitor — Macro & Regime")
 
     if page == "Market Overview":
-        page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing)
+        page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing, changes)
     elif page == "Macro & Regime":
         page_macro_regime(macro)
     elif page == "Market Breadth":
