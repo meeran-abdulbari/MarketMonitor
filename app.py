@@ -262,6 +262,9 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
     m_spy_d = m_dist.get("SPY", {})
     m_qqq_d = m_dist.get("QQQ", {})
     m_struct = {r["ticker"]: r for r in macro.get("structural", [])}
+    m_qf = macro.get("quant_fragility", {})
+    m_ar = m_qf.get("absorption_ratio", {})
+    m_sv = m_qf.get("semivariance", {})
     absm = timing.get("abs_momentum", {})
     bsig = timing.get("bottom_signals", {})
     nl_w = bsig.get("nyse_new_lows", {})
@@ -303,6 +306,10 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
     tnx_v = (m_liq.get("tnx_velocity") or {}).get("vel_20d_bps")
     if tnx_v is not None and abs(tnx_v) >= 40:
         alerts.append(pill_html(f"10Y YIELD VELOCITY {tnx_v:+.0f} bps (20d)", "#E8B33D"))
+    if m_ar.get("triggered"):
+        alerts.append(pill_html(f"SECTOR FRAGILITY ΔAR {m_ar['delta_ar']:+.2f}σ", "#E05252"))
+    if m_sv.get("triggered"):
+        alerts.append(pill_html(f"BAD VOL DOMINANT (ASVR {m_sv['asvr_21d']:+.2f})", "#E05252"))
 
     for _, r in bands.iterrows():
         if "extreme" in str(r["band"]).lower():
@@ -399,6 +406,7 @@ def page_overview(obs, closes, pcloses, bands, extr, wb_ma, vf, macro, timing):
         f"<div class='hg-row'><span class='k'>HV20 · 1% Days (20d)</span><span class='v'>{fmt(m_vol.get('hv20'),1)}% · {m_vol.get('one_pct_days_20d','—')}d</span></div>"
         f"<div class='hg-row'><span class='k'>Corr(SPY,TLT) 60d</span><span class='v'>{fmt_sign((m_vol.get('spy_tlt_corr') or {}).get('value'),2)}</span></div>"
         f"<div class='hg-row'><span class='k'>Fed Net Liq · DXY</span><span class='v'>${fmt(fed_liq.get('net_bn'),0)}B · {fmt((m_liq.get('dxy') or {}).get('value'),1)}</span></div>"
+        f"<div class='hg-row'><span class='k'>ΔAR (15d/1y) · ASVR 21d</span><span class='v'><span style='color:{'#E05252' if m_ar.get('triggered') else '#E8EAED'}'>{fmt_sign(m_ar.get('delta_ar'),2,'σ')}</span> · <span style='color:{'#E05252' if m_sv.get('triggered') else ('#34A853' if (m_sv.get('asvr_21d') or 0) > 0.35 else '#E8EAED')}'>{fmt_sign(m_sv.get('asvr_21d'),2)}</span></span></div>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -1122,6 +1130,75 @@ def page_macro_regime(macro):
             for r in struct
         ])
         st.dataframe(sdf, width="stretch", hide_index=True)
+
+    # 7. Upstream Quant Fragility (Sector Absorption Ratio & Volatility Asymmetry)
+    st.subheader("7. Upstream Quant Fragility — Sector Absorption Ratio & Volatility Asymmetry")
+    st.caption(
+        "Institutional upstream fragility gauges: (1) Sector Absorption Ratio (ΔAR) uses rolling 252-day PCA across all 11 S&P SPDR sectors "
+        "(top 2 eigenvectors ÷ total variance); ΔAR 15d vs 1y Z-score > +1.0σ signals tightly coupled systemic fragility. "
+        "(2) Asymmetric Semi-Variance Ratio (ASVR) decomposes SPY realized variance into Good Vol (upside) vs Bad Vol (downside); "
+        "ASVR(21d) < −0.35 signals Bad Vol dominance (>67.5% downside variance)."
+    )
+    qf = macro.get("quant_fragility", {})
+    ar = qf.get("absorption_ratio", {})
+    sv = qf.get("semivariance", {})
+    qcols = st.columns(4)
+    qcols[0].metric(
+        "Sector Absorption Ratio (AR)",
+        "No reading" if ar.get("ar_pct") is None else f"{ar['ar_pct']:.1f}%",
+        None if ar.get("ar_1y_pct") is None else f"1y avg {ar['ar_1y_pct']:.1f}%",
+    )
+    qcols[1].metric(
+        "ΔAR Z-Score (15d vs 1y)",
+        "No reading" if ar.get("delta_ar") is None else f"{ar['delta_ar']:+.2f}σ",
+        ar.get("tier") or "—",
+    )
+    qcols[2].metric(
+        "ASVR (21d / 63d)",
+        "No reading" if sv.get("asvr_21d") is None else f"{sv['asvr_21d']:+.2f}",
+        None if sv.get("asvr_63d") is None else f"63d {sv['asvr_63d']:+.2f} · {sv.get('status','')}",
+    )
+    qcols[3].metric(
+        "Good Vol vs Bad Vol (21d)",
+        "No reading" if sv.get("good_vol_21d") is None else f"{sv['good_vol_21d']:.1f}% / {sv['bad_vol_21d']:.1f}%",
+        None if sv.get("bad_vol_share_pct") is None else f"Bad Vol share {sv['bad_vol_share_pct']:.0f}%",
+    )
+    qch1, qch2 = st.columns(2)
+    with qch1:
+        ar_h = ar.get("history") or []
+        if ar_h:
+            adf = pd.DataFrame(ar_h)
+            adf["date"] = pd.to_datetime(adf["date"])
+            afig = make_subplots(specs=[[{"secondary_y": True}]])
+            afig.add_trace(
+                go.Scatter(x=adf["date"], y=adf["delta_ar"], name="ΔAR Z-Score (15d vs 1y)",
+                           line=dict(color="#E05252", width=1.9)),
+                secondary_y=False,
+            )
+            afig.add_trace(
+                go.Scatter(x=adf["date"], y=adf["ar_pct"], name="AR % (right)",
+                           line=dict(color="rgba(91,141,239,0.55)", width=1.3)),
+                secondary_y=True,
+            )
+            afig.add_hline(y=1.0, line_dash="dash", line_color="#E05252",
+                           annotation_text="Fragile (+1.0σ)", annotation_position="right", secondary_y=False)
+            afig.add_hline(y=0.0, line_dash="dot", line_color="#687385", secondary_y=False)
+            _style_fig(afig, "Sector Absorption Ratio — ΔAR Shift (11 SPDR Sectors, PCA Top 2)", y_title="ΔAR (σ)", height=320)
+            afig.update_yaxes(title_text="AR %", showgrid=False, secondary_y=True)
+            st.plotly_chart(afig, width="stretch")
+    with qch2:
+        sv_h = sv.get("history") or []
+        if sv_h:
+            svdf = pd.DataFrame(sv_h)
+            svdf["date"] = pd.to_datetime(svdf["date"])
+            sfig = go.Figure()
+            sfig.add_trace(go.Scatter(x=svdf["date"], y=svdf["asvr_21d"], name="ASVR 21d", line=dict(color="#5B8DEF", width=1.9)))
+            sfig.add_trace(go.Scatter(x=svdf["date"], y=svdf["asvr_63d"], name="ASVR 63d", line=dict(color="#B07FE8", dash="dash", width=1.5)))
+            sfig.add_hline(y=-0.35, line_dash="dash", line_color="#E05252", annotation_text="Bad Vol (−0.35)", annotation_position="right")
+            sfig.add_hline(y=0.35, line_dash="dash", line_color="#34A853", annotation_text="Good Vol (+0.35)", annotation_position="right")
+            sfig.add_hline(y=0.0, line_dash="dot", line_color="#687385")
+            _style_fig(sfig, "SPY Asymmetric Semi-Variance Ratio (Good Vol vs Bad Vol)", y_title="ASVR (−1 to +1)", height=320)
+            st.plotly_chart(sfig, width="stretch")
 
 
 def page_breadth(obs, closes, bands):

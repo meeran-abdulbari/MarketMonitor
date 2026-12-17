@@ -52,16 +52,29 @@ MACRO_YF_TICKERS: dict[str, str] = {
     "qqq_m": "QQQ",
     "iwm_m": "IWM",
     "ixic": "^IXIC",
+    # Remaining 7 S&P 500 SPDR sector ETFs (completing all 11 for Sector Absorption Ratio)
+    "xlf": "XLF",
+    "xlv": "XLV",
+    "xle": "XLE",
+    "xli": "XLI",
+    "xlb": "XLB",
+    "xlre": "XLRE",
+    "xlc": "XLC",
 }
 
-# Per-series Yahoo fetch starts for timing indicators whose lookback requires
-# ~1 year of warmup before the standard 2024-12-02 window:
+SECTOR_SERIES: tuple[str, ...] = (
+    "xlk", "xlf", "xlv", "xly", "xlp", "xle", "xli", "xlb", "xlu", "xlre", "xlc",
+)
+
+# Per-series Yahoo fetch starts for indicators whose lookback requires extra history:
 #   - spy_m from 2023-11-30: 252 trading-day return starts 2024-12-02 (512 scored days through 2026-12-16)
 #   - ixic  from 2023-12-01: RSMA42 (42d MA / 42d MA lagged 210 bars) starts 2024-12-02 (512 scored days)
+#   - 11 SPDR sectors from 2022-01-01: 252d rolling PCA + 252d Z-score warmup for ΔAR
 # Isolated in `macro_series` so `prices` (source='yfinance') and the Top Gauge replay window stay untouched.
 MACRO_YF_STARTS: dict[str, str] = {
     "spy_m": "2023-11-30",
     "ixic": "2023-12-01",
+    **{code: "2022-01-01" for code in SECTOR_SERIES},
 }
 
 # Tickers whose daily Volume is also stored for O'Neil Distribution Days.
@@ -961,6 +974,198 @@ def build_timing_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
     }
 
 
+# ------------------------------------ 9. Upstream Quant Fragility Indicators
+def sector_absorption_ratio(macro_df: pd.DataFrame,
+                            cov_window: int = 252,
+                            n_eig: int = 2,
+                            short_window: int = 15,
+                            long_window: int = 252,
+                            trigger_z: float = 1.0) -> dict:
+    """Kritzman–Li–Page–Rigobon Sector Absorption Ratio (AR) & Standardized Shift (ΔAR).
+
+    - Universe: all 11 S&P 500 SPDR sector ETFs (XLK, XLF, XLV, XLY, XLP, XLE,
+      XLI, XLB, XLU, XLRE, XLC).
+    - AR_t = sum(top `n_eig` eigenvalues of rolling covariance) / sum(all eigenvalues).
+      With N=11 sectors, n_eig=2 ≈ 1/5 of sectors (Kritzman's canonical rule).
+    - ΔAR_t = (mean_15d(AR) - mean_252d(AR)) / std_252d(AR).
+    - Risk-off fragility trigger: ΔAR > +1.0σ (sectors tightening into one trade).
+    """
+    empty = {
+        "date": None, "ar_pct": None, "ar_15d_pct": None, "ar_1y_pct": None,
+        "delta_ar": None, "status": "No reading", "tier": "No reading",
+        "triggered": False, "trigger_z": trigger_z,
+        "n_sectors": 0, "n_eig": n_eig, "cov_window": cov_window,
+        "building_history": True, "history": [],
+    }
+    if macro_df is None or macro_df.empty:
+        return empty
+
+    avail = [c for c in SECTOR_SERIES if c in macro_df.columns]
+    if len(avail) < len(SECTOR_SERIES):
+        return {**empty, "n_sectors": len(avail)}
+
+    px = macro_df[avail].dropna().sort_index().astype(float)
+    rets = px.pct_change().dropna()
+    if len(rets) < cov_window + long_window:
+        return {**empty, "n_sectors": len(avail)}
+
+    mat = rets.to_numpy(dtype=float)
+    dates = rets.index
+    ar_vals = np.full(len(rets), np.nan, dtype=float)
+    for i in range(cov_window - 1, len(rets)):
+        win = mat[i - cov_window + 1 : i + 1]
+        cov = np.cov(win, rowvar=False, ddof=1)
+        ev = np.maximum(np.linalg.eigvalsh(cov), 0.0)
+        tot = float(ev.sum())
+        if tot > EPS:
+            ar_vals[i] = float(ev[-n_eig:].sum()) / tot
+
+    ar_s = pd.Series(ar_vals, index=dates).dropna()
+    if len(ar_s) < long_window:
+        return {**empty, "n_sectors": len(avail)}
+
+    ar_15 = ar_s.rolling(short_window, min_periods=short_window).mean()
+    ar_1y = ar_s.rolling(long_window, min_periods=long_window).mean()
+    sd_1y = ar_s.rolling(long_window, min_periods=long_window).std(ddof=1)
+    valid = ar_15.notna() & ar_1y.notna() & sd_1y.notna() & (sd_1y > EPS)
+    z_s = ((ar_15[valid] - ar_1y[valid]) / sd_1y[valid]).sort_index()
+    if z_s.empty:
+        return {**empty, "n_sectors": len(avail)}
+
+    last_d = z_s.index[-1]
+    last_z = float(z_s.loc[last_d])
+    triggered = bool(last_z > trigger_z + EPS)
+    if triggered:
+        status = "FRAGILE"
+        tier = f"Elevated Fragility (> +{trigger_z:.1f}σ)"
+    elif last_z < -trigger_z - EPS:
+        status = "DECOUPLING"
+        tier = f"Decoupling (< −{trigger_z:.1f}σ)"
+    else:
+        status = "NORMAL"
+        tier = f"Normal (−{trigger_z:.1f}σ to +{trigger_z:.1f}σ)"
+
+    tail = z_s.index[-260:]
+    hist = [
+        {
+            "date": str(pd.Timestamp(d).date()),
+            "ar_pct": _f(float(ar_s.loc[d]) * 100.0, 2),
+            "ar_15d_pct": _f(float(ar_15.loc[d]) * 100.0, 2),
+            "ar_1y_pct": _f(float(ar_1y.loc[d]) * 100.0, 2),
+            "delta_ar": _f(float(z_s.loc[d]), 2),
+        }
+        for d in tail
+    ]
+    return {
+        "date": str(pd.Timestamp(last_d).date()),
+        "ar_pct": _f(float(ar_s.loc[last_d]) * 100.0, 2),
+        "ar_15d_pct": _f(float(ar_15.loc[last_d]) * 100.0, 2),
+        "ar_1y_pct": _f(float(ar_1y.loc[last_d]) * 100.0, 2),
+        "delta_ar": _f(last_z, 2),
+        "status": status,
+        "tier": tier,
+        "triggered": triggered,
+        "trigger_z": trigger_z,
+        "n_sectors": len(avail),
+        "n_eig": n_eig,
+        "cov_window": cov_window,
+        "building_history": False,
+        "history": hist,
+    }
+
+
+def asymmetric_semivariance_ratio(spy_close: pd.Series,
+                                  short_window: int = 21,
+                                  long_window: int = 63,
+                                  trigger_below: float = -0.35) -> dict:
+    """Asymmetric Semi-Variance Ratio (ASVR) — Good Vol (upside) vs Bad Vol (downside).
+
+    - Splits SPY rolling realized variance into upside semi-variance RV+ = sum(max(r, 0)^2)
+      and downside semi-variance RV- = sum(min(r, 0)^2).
+    - ASVR = (RV+ - RV-) / (RV+ + RV-) in [-1, +1].
+    - Risk-off trigger: ASVR(21d) < -0.35 (>67.5% of variance from downside shocks).
+    - Also computes 63-day ASVR for slower regime confirmation.
+    """
+    empty = {
+        "date": None, "asvr_21d": None, "asvr_63d": None,
+        "good_vol_21d": None, "bad_vol_21d": None, "bad_vol_share_pct": None,
+        "status": "No reading", "tier": "No reading",
+        "triggered": False, "trigger_below": trigger_below,
+        "short_window": short_window, "long_window": long_window,
+        "building_history": True, "history": [],
+    }
+    if spy_close is None or spy_close.empty:
+        return empty
+
+    s = pd.Series(spy_close).dropna().sort_index().astype(float)
+    if len(s) <= short_window:
+        return empty
+
+    rets = s.pct_change().dropna()
+    r_up2 = rets.clip(lower=0.0) ** 2
+    r_dn2 = rets.clip(upper=0.0) ** 2
+
+    up21 = r_up2.rolling(short_window, min_periods=short_window).sum()
+    dn21 = r_dn2.rolling(short_window, min_periods=short_window).sum()
+    tot21 = up21 + dn21
+    valid21 = tot21.notna() & (tot21 > EPS)
+    if not bool(valid21.any()):
+        return empty
+
+    asvr21 = ((up21[valid21] - dn21[valid21]) / tot21[valid21]).sort_index()
+    good21 = np.sqrt((252.0 / short_window) * up21[valid21]) * 100.0
+    bad21 = np.sqrt((252.0 / short_window) * dn21[valid21]) * 100.0
+    bad_share = (dn21[valid21] / tot21[valid21]) * 100.0
+
+    up63 = r_up2.rolling(long_window, min_periods=long_window).sum()
+    dn63 = r_dn2.rolling(long_window, min_periods=long_window).sum()
+    tot63 = up63 + dn63
+    valid63 = tot63.notna() & (tot63 > EPS)
+    asvr63 = ((up63[valid63] - dn63[valid63]) / tot63[valid63]).sort_index()
+
+    last_d = asvr21.index[-1]
+    v21 = float(asvr21.loc[last_d])
+    v63 = float(asvr63.loc[last_d]) if last_d in asvr63.index else None
+    triggered = bool(v21 < trigger_below - EPS)
+    if triggered:
+        status = "BAD VOL"
+        tier = f"Bad Vol Dominant (< {trigger_below:+.2f})"
+    elif v21 > abs(trigger_below) + EPS:
+        status = "GOOD VOL"
+        tier = f"Good Vol Dominant (> +{abs(trigger_below):.2f})"
+    else:
+        status = "BALANCED"
+        tier = f"Balanced ({trigger_below:+.2f} to +{abs(trigger_below):.2f})"
+
+    tail = asvr21.index[-260:]
+    hist = [
+        {
+            "date": str(pd.Timestamp(d).date()),
+            "asvr_21d": _f(float(asvr21.loc[d]), 3),
+            "asvr_63d": _f(float(asvr63.loc[d]), 3) if d in asvr63.index else None,
+            "good_vol_21d": _f(float(good21.loc[d]), 2),
+            "bad_vol_21d": _f(float(bad21.loc[d]), 2),
+        }
+        for d in tail
+    ]
+    return {
+        "date": str(pd.Timestamp(last_d).date()),
+        "asvr_21d": _f(v21, 3),
+        "asvr_63d": _f(v63, 3),
+        "good_vol_21d": _f(float(good21.loc[last_d]), 2),
+        "bad_vol_21d": _f(float(bad21.loc[last_d]), 2),
+        "bad_vol_share_pct": _f(float(bad_share.loc[last_d]), 1),
+        "status": status,
+        "tier": tier,
+        "triggered": triggered,
+        "trigger_below": trigger_below,
+        "short_window": short_window,
+        "long_window": long_window,
+        "building_history": False,
+        "history": hist,
+    }
+
+
 # --------------------------------------------------- Unified Payload Builder
 def build_macro_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
                         closes: pd.DataFrame) -> dict:
@@ -988,4 +1193,8 @@ def build_macro_payload(conn: sqlite3.Connection, obs: pd.DataFrame,
             },
         },
         "structural": structural_trend_summary(mdf),
+        "quant_fragility": {
+            "absorption_ratio": sector_absorption_ratio(mdf),
+            "semivariance": asymmetric_semivariance_ratio(_col(mdf, "spy_m")),
+        },
     }

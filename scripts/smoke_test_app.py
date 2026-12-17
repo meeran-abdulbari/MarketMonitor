@@ -44,7 +44,8 @@ def main() -> int:
         getattr(m, "value", "") or ""
         for m in list(at.markdown) + list(at.caption) + list(at.subheader)
     )
-    for needle in ("Credit Spreads", "Leadership", "Volatility, Chop", "Liquidity", "Breadth Thrusts", "Structural Trend"):
+    for needle in ("Credit Spreads", "Leadership", "Volatility, Chop", "Liquidity",
+                   "Breadth Thrusts", "Structural Trend", "Quant Fragility"):
         print(f"  Macro contains {needle!r}: {needle in m_texts}")
         if needle not in m_texts:
             failed = True

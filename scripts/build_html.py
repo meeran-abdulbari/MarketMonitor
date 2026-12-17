@@ -530,6 +530,17 @@ HTML_TEMPLATE = r"""<!doctype html>
 
     <div class="sec-head"><h3>6. Structural Trend (200-Day SMA) &amp; 52-Week Drawdown</h3></div>
     <div class="tblwrap"><table id="macro-struct-table"></table></div>
+
+    <div class="sec-head">
+      <h3>7. Upstream Quant Fragility — Sector Absorption Ratio &amp; Volatility Asymmetry</h3>
+      <button class="info-toggle" type="button" data-info="info-quant-frag">ⓘ Methodology</button>
+    </div>
+    <div class="info-box" id="info-quant-frag"><b>Sector Absorption Ratio (ΔAR):</b> Rolling 252-day PCA across all 11 S&amp;P SPDR sector ETFs (top 2 eigenvectors ÷ total variance). Standardized 15-day vs 1-year Z-score &gt; +1.0σ signals tight cross-sector coupling / elevated fragility. <b>Asymmetric Semi-Variance Ratio (ASVR):</b> Splits SPY realized variance into upside ("Good Vol") vs downside ("Bad Vol"): (RV+ − RV−) ÷ (RV+ + RV−). Dropping below −0.35 signals Bad Vol dominance (&gt;67.5% downside variance).</div>
+    <div class="cards" id="macro-quant-cards"></div>
+    <div class="chart-grid" style="margin-top:10px">
+      <div class="chart" id="macro-ar-chart"></div>
+      <div class="chart" id="macro-asvr-chart"></div>
+    </div>
   </section>
 
   <!-- 3. BREADTH & ESBD -->
@@ -917,6 +928,8 @@ el('btn-copy-brief').addEventListener('click', function(){
   lines.push('- **Distribution (25d)**: SPY '+((th.distribution||{}).SPY||{}).active_count+' · QQQ '+((th.distribution||{}).QQQ||{}).active_count);
   var lead = (MACRO.leadership||{}).ratios||[];
   if(lead.length) lines.push('- **Leadership vs 50d MA**: '+lead.map(function(r){ return r.label+' '+fmtS(r.pct_vs_50d_ma,1,'%'); }).join(' · '));
+  var qf = MACRO.quant_fragility||{}, ar = qf.absorption_ratio||{}, sv = qf.semivariance||{};
+  if(isNum(ar.delta_ar) || isNum(sv.asvr_21d)) lines.push('- **Quant Fragility**: Sector ΔAR '+fmtS(ar.delta_ar,2,'σ')+' (AR '+fmt(ar.ar_pct,1)+'%, '+(ar.status||'—')+') · SPY ASVR 21d '+fmtS(sv.asvr_21d,2)+' / 63d '+fmtS(sv.asvr_63d,2)+' ('+(sv.status||'—')+')');
   var BC = (DATA.bcc||{}).latest;
   if(BC && isNum(BC.bcc)) lines.push('\n## Core Gauges\n- **BCC**: '+BC.bcc+'/7 ('+BC.interpretation+')');
   var TL = (DATA.top||{}).latest;
@@ -987,6 +1000,7 @@ function renderOverview(){
   var mZbt = mThr.zbt||{}, mV90 = mThr.volume_90pct||{}, mDist = mThr.distribution||{};
   var mSpyD = mDist.SPY||{}, mQqqD = mDist.QQQ||{};
   var mStruct = {}; (MACRO.structural||[]).forEach(function(r){ mStruct[r.ticker]=r; });
+  var mQf = MACRO.quant_fragility||{}, mAr = mQf.absorption_ratio||{}, mSv = mQf.semivariance||{};
 
   if(ABSM && ABSM.long_spy === false) alerts.push(pill('ABS MOMENTUM (SPY): CASH ('+fmtS(ABSM.spread_pp,2,'pp')+')', '#E05252'));
   if(NLW && NLW.washout === true) alerts.push(pill('NYSE NEW LOWS WASHOUT ('+fmt(NLW.pct,2)+'%)', '#E8B33D'));
@@ -1006,6 +1020,8 @@ function renderOverview(){
   if(isNum(mVol.one_pct_days_20d) && mVol.one_pct_days_20d >= 5) alerts.push(pill('CHOPPY VOL: '+mVol.one_pct_days_20d+' × 1% DAYS (20d)', '#E8B33D'));
   var tnxVel = (mLiq.tnx_velocity||{}).vel_20d_bps;
   if(isNum(tnxVel) && Math.abs(tnxVel) >= 40) alerts.push(pill('10Y VELOCITY '+fmtS(tnxVel,0,' bps'), '#E8B33D'));
+  if(mAr.triggered) alerts.push(pill('SECTOR FRAGILITY ΔAR '+fmtS(mAr.delta_ar,2,'σ'), '#E05252'));
+  if(mSv.triggered) alerts.push(pill('BAD VOL DOMINANT (ASVR '+fmtS(mSv.asvr_21d,2)+')', '#E05252'));
 
   (DATA.band_status||[]).filter(function(r){ return /extreme/i.test(r.band); }).forEach(function(r){
     alerts.push(pill(r.label+': '+r.band+' ('+fmtInd(r.code,r.value)+')', r.color));
@@ -1080,6 +1096,7 @@ function renderOverview(){
       '<div class="sig-row"><span class="k">HV20 · 1% Days (20d)</span><span class="v">'+fmt(mVol.hv20,1)+'% · '+fmt(mVol.one_pct_days_20d,0)+'d</span></div>' +
       '<div class="sig-row"><span class="k">Corr(SPY, TLT) 60d</span><span class="v">'+fmtS((mVol.spy_tlt_corr||{}).value,2)+'</span></div>' +
       '<div class="sig-row"><span class="k">Fed Net Liq · DXY</span><span class="v">$'+fmt((mLiq.fed_liquidity||{}).net_bn,0)+'B · '+fmt((mLiq.dxy||{}).value,1)+'</span></div>' +
+      '<div class="sig-row"><span class="k">ΔAR (15d/1y) · ASVR 21d</span><span class="v"><span style="color:'+(mAr.triggered?'#E05252':'var(--text)')+'">'+fmtS(mAr.delta_ar,2,'σ')+'</span> · <span style="color:'+(mSv.triggered?'#E05252':(isNum(mSv.asvr_21d)&&mSv.asvr_21d>0.35?'#34A853':'var(--text)'))+'">'+fmtS(mSv.asvr_21d,2)+'</span></span></div>' +
     '</div>';
 
   // Sentiment cards
@@ -1586,6 +1603,43 @@ function renderMacroTab(){
         '<td class="num '+(r.pct_vs_sma200>=0?'up':'down')+'">'+fmtS(r.pct_vs_sma200,2,'%')+'</td><td class="num">$'+fmt(r.high_52w,2)+'</td>' +
         '<td class="num '+(r.dd_52w_pct>-5?'':'down')+'">'+fmtS(r.dd_52w_pct,2,'%')+'</td><td class="num">'+fmt(r.days_since_52w_high,0)+'</td></tr>';
     }).join(''));
+
+  // 7. Upstream Quant Fragility (Sector Absorption Ratio & Asymmetric Semi-Variance Ratio)
+  var qf = MACRO.quant_fragility||{}, ar = qf.absorption_ratio||{}, sv = qf.semivariance||{};
+  var arCol = ar.triggered ? '#E05252' : (ar.status==='DECOUPLING' ? '#34A853' : 'var(--text)');
+  var svCol = sv.triggered ? '#E05252' : (sv.status==='GOOD VOL' ? '#34A853' : 'var(--text)');
+  el('macro-quant-cards').innerHTML =
+    '<div class="card"><div class="name">Sector Absorption Ratio (AR)</div><div class="val">'+fmt(ar.ar_pct,1)+'%</div><div class="detail">15d avg '+fmt(ar.ar_15d_pct,1)+'% · 1y avg '+fmt(ar.ar_1y_pct,1)+'%</div><div class="lastd">'+(ar.n_sectors||0)+' sectors · PCA top '+(ar.n_eig||2)+' · '+esc(ar.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">ΔAR Shift (15d vs 1y Z)</div><div class="val" style="color:'+arCol+'">'+fmtS(ar.delta_ar,2,'σ')+'</div><div class="detail">Trigger &gt; +1.0σ</div><div class="lastd">'+esc(ar.tier||'No reading')+'</div></div>' +
+    '<div class="card"><div class="name">SPY ASVR (21d / 63d)</div><div class="val" style="color:'+svCol+'">'+fmtS(sv.asvr_21d,2)+'</div><div class="detail">63d '+fmtS(sv.asvr_63d,2)+' · Trigger &lt; −0.35</div><div class="lastd">'+esc(sv.tier||'No reading')+' · '+esc(sv.date||'—')+'</div></div>' +
+    '<div class="card"><div class="name">Good Vol vs Bad Vol (21d)</div><div class="val" style="font-size:20px"><span class="up">'+fmt(sv.good_vol_21d,1)+'%</span> / <span class="down">'+fmt(sv.bad_vol_21d,1)+'%</span></div><div class="detail">Bad Vol share: '+fmt(sv.bad_vol_share_pct,0)+'% of variance</div><div class="lastd">annualized semi-vol (SPY)</div></div>';
+
+  var arh = ar.history || [];
+  if(arh.length){
+    var arLay = plotLayout('Sector Absorption Ratio — ΔAR Shift (11 SPDR Sectors, PCA Top 2)', 'ΔAR (σ)', 320);
+    arLay.yaxis2 = {overlaying:'y', side:'right', showgrid:false, title:'AR %', tickfont:{color:'#687385'}};
+    arLay.shapes = [
+      {type:'line',x0:arh[0].date,x1:arh[arh.length-1].date,y0:1.0,y1:1.0,line:{color:'#E05252',dash:'dash',width:1.3}},
+      {type:'line',x0:arh[0].date,x1:arh[arh.length-1].date,y0:0,y1:0,line:{color:'#687385',dash:'dot',width:1}}
+    ];
+    draw('macro-ar-chart', [
+      {x:arh.map(function(r){return r.date;}), y:arh.map(function(r){return r.delta_ar;}), mode:'lines', name:'ΔAR Z-Score (15d vs 1y)', line:{color:'#E05252',width:1.9}},
+      {x:arh.map(function(r){return r.date;}), y:arh.map(function(r){return r.ar_pct;}), mode:'lines', name:'AR % (right)', yaxis:'y2', line:{color:'rgba(91,141,239,.55)',width:1.3}}
+    ], arLay);
+  }
+  var svh = sv.history || [];
+  if(svh.length){
+    var svLay = plotLayout('SPY Asymmetric Semi-Variance Ratio (Good Vol vs Bad Vol)', 'ASVR (−1 to +1)', 320);
+    svLay.shapes = [
+      {type:'line',x0:svh[0].date,x1:svh[svh.length-1].date,y0:-0.35,y1:-0.35,line:{color:'#E05252',dash:'dash',width:1.3}},
+      {type:'line',x0:svh[0].date,x1:svh[svh.length-1].date,y0:0.35,y1:0.35,line:{color:'#34A853',dash:'dash',width:1.1}},
+      {type:'line',x0:svh[0].date,x1:svh[svh.length-1].date,y0:0,y1:0,line:{color:'#687385',dash:'dot',width:1}}
+    ];
+    draw('macro-asvr-chart', [
+      {x:svh.map(function(r){return r.date;}), y:svh.map(function(r){return r.asvr_21d;}), mode:'lines', name:'ASVR 21d', line:{color:'#5B8DEF',width:1.9}},
+      {x:svh.map(function(r){return r.date;}), y:svh.map(function(r){return r.asvr_63d;}), mode:'lines', name:'ASVR 63d', line:{color:'#B07FE8',dash:'dash',width:1.5}}
+    ], svLay);
+  }
 }
 
 /* ---------- 3. BREADTH & ESBD TAB ---------- */

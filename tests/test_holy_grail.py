@@ -64,10 +64,15 @@ def test_build_html_strict_json_and_all_sections(tmp_path):
     assert not any(r["code"].startswith("tqqq_") for r in embedded["coverage"])
     assert not any(k.startswith("tqqq_") for k in embedded["indicators"])
 
-    # Macro & Regime payload present with all 5 Leadership Ratios
+    # Macro & Regime payload present with all 5 Leadership Ratios + Quant Fragility
     assert "macro" in embedded
     leaders = [r["label"] for r in embedded["macro"]["leadership"]["ratios"]]
     assert leaders == ["XLY / XLP", "SMH / SPY", "XLK / XLU", "SPHB / SPLV", "IWM / SPY"]
+    assert "quant_fragility" in embedded["macro"]
+    assert embedded["macro"]["quant_fragility"]["absorption_ratio"]["n_sectors"] == 11
+    assert embedded["macro"]["quant_fragility"]["semivariance"]["asvr_21d"] is not None
+    for qid in ("macro-ar-chart", "macro-asvr-chart"):
+        assert f'id="{qid}"' in text
 
     # Timing Indicators (Absolute Momentum + Bottom Signals) present in HTML & JSON,
     # and NEVER in the 30-row workbook band_status table

@@ -244,6 +244,12 @@ def test_live_db_build_macro_payload_strict_json():
     assert payload["credit"]["hy_oas"]["bps"] is not None
     assert payload["liquidity_rates"]["fed_liquidity"]["net_bn"] is not None
     assert len(payload["structural"]) == 3
+    qf = payload["quant_fragility"]
+    assert qf["absorption_ratio"]["n_sectors"] == 11
+    assert qf["absorption_ratio"]["delta_ar"] is not None
+    assert 0.0 < qf["absorption_ratio"]["ar_pct"] <= 100.0
+    assert qf["semivariance"]["asvr_21d"] is not None
+    assert -1.0 <= qf["semivariance"]["asvr_21d"] <= 1.0
 
 
 # ------------------------------------ 8. Timing Indicators (User Additions)
@@ -353,3 +359,65 @@ def test_live_db_build_timing_payload_strict_json():
     # Verify exact Oct 30, 2026 benchmark cited by user (^IXIC ~ 1.15)
     by_date = {r["date"]: r["rsma42"] for r in bs["nasdaq_rsma42"]["history"]}
     assert by_date["2026-10-30"] == pytest.approx(1.15, abs=0.01)
+
+
+# ------------------------------------ 9. Upstream Quant Fragility Indicators
+def test_sector_absorption_ratio_shift_and_missing():
+    # Missing sectors returns No reading
+    empty = macro.sector_absorption_ratio(pd.DataFrame())
+    assert empty["status"] == "No reading" and empty["building_history"] is True
+
+    # Simulate 600 days of 11 sectors:
+    # First 550 days: mostly independent noise (low AR)
+    # Last 50 days: strong shared common factor (AR surges -> ΔAR > +1.0σ FRAGILE)
+    rng = np.random.default_rng(42)
+    idx = _bidx(600, start="2023-01-02")
+    rets = rng.normal(0.0, 0.01, size=(600, 11))
+    common = rng.normal(0.0, 0.03, size=50)
+    for k in range(11):
+        rets[550:, k] = common + rng.normal(0.0, 0.002, size=50)
+    prices = 100.0 * np.exp(np.cumsum(rets, axis=0))
+    mdf = pd.DataFrame(prices, index=idx, columns=list(macro.SECTOR_SERIES))
+
+    res = macro.sector_absorption_ratio(mdf, cov_window=252, n_eig=2, short_window=15, long_window=252)
+    assert res["building_history"] is False
+    assert res["n_sectors"] == 11
+    assert res["ar_pct"] > 50.0
+    assert res["delta_ar"] > 1.0
+    assert res["triggered"] is True
+    assert res["status"] == "FRAGILE"
+
+
+def test_asymmetric_semivariance_ratio_good_bad_and_balanced():
+    empty = macro.asymmetric_semivariance_ratio(pd.Series(dtype=float))
+    assert empty["status"] == "No reading" and empty["building_history"] is True
+
+    idx = _bidx(80)
+    # Pure downside moves on last 21 bars -> ASVR = -1.0 (BAD VOL, triggered)
+    p_dn = [100.0]
+    for _ in range(79):
+        p_dn.append(p_dn[-1] * 0.99)
+    res_dn = macro.asymmetric_semivariance_ratio(pd.Series(p_dn, index=idx))
+    assert res_dn["asvr_21d"] == pytest.approx(-1.0, abs=1e-3)
+    assert res_dn["asvr_63d"] == pytest.approx(-1.0, abs=1e-3)
+    assert res_dn["bad_vol_share_pct"] == pytest.approx(100.0, abs=0.1)
+    assert res_dn["triggered"] is True
+    assert res_dn["status"] == "BAD VOL"
+
+    # Pure upside moves -> ASVR = +1.0 (GOOD VOL, not triggered)
+    p_up = [100.0]
+    for _ in range(79):
+        p_up.append(p_up[-1] * 1.01)
+    res_up = macro.asymmetric_semivariance_ratio(pd.Series(p_up, index=idx))
+    assert res_up["asvr_21d"] == pytest.approx(1.0, abs=1e-3)
+    assert res_up["triggered"] is False
+    assert res_up["status"] == "GOOD VOL"
+
+    # Equal alternating +1% / -1% over 20 bars -> balanced near 0
+    p_bal = [100.0]
+    for i in range(79):
+        p_bal.append(p_bal[-1] * (1.01 if i % 2 == 0 else 0.99))
+    res_bal = macro.asymmetric_semivariance_ratio(pd.Series(p_bal, index=idx))
+    assert abs(res_bal["asvr_21d"]) < 0.10
+    assert res_bal["triggered"] is False
+    assert res_bal["status"] == "BALANCED"
